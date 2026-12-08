@@ -54,7 +54,9 @@ jobs:
 
   macos:
     needs: test
-    runs-on: macos-latest
+    # Apple 芯片的托管机器常因容量不足排不上, 等 15 分钟后整个发布被取消, 所以用 Intel 机器。
+    # 两种芯片的版本都在这里编: Go 给 macOS 交叉编译 cgo 不需要另装工具。
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

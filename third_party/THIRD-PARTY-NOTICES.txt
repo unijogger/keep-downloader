@@ -1,0 +1,65 @@
+keep-downloader 发布文件附带的第三方程序
+Third-party programs shipped with keep-downloader release packages
+==================================================================
+
+发布文件除 keep-downloader 本身外，还附带下面三个独立的程序。它们各有
+自己的许可证，与 keep-downloader 的 Apache License 2.0 无关；
+keep-downloader 只是作为独立进程调用它们。许可证全文在本目录中。
+
+Besides keep-downloader itself, the release packages contain the three
+separate programs below. Each is under its own license, independent of
+keep-downloader's Apache License 2.0; keep-downloader only runs them as
+separate processes. Full license texts are in this directory.
+
+
+yt-dlp 2026.12.06
+-----------------
+用途 / Purpose: downloads YouTube and Bilibili videos
+主页 / Home:    https://github.com/yt-dlp/yt-dlp
+许可证 / License: Unlicense (yt-dlp-LICENSE.txt). The standalone
+    executables bundle Python and other components under their own
+    licenses: yt-dlp-THIRD_PARTY_LICENSES.txt.
+来源 / Obtained from: the official release executables
+    https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06
+源代码 / Source: https://github.com/yt-dlp/yt-dlp/tree/2026.12.06
+    (bundled third-party components: see yt-dlp-THIRD_PARTY_LICENSES.txt)
+说明 / Note: on first use keep-downloader copies yt-dlp into its data
+    directory and lets it update itself there (yt-dlp -U).
+
+
+FFmpeg 9.1
+----------
+用途 / Purpose: merges separate audio and video tracks
+主页 / Home:    https://ffmpeg.org/
+许可证 / License: GNU General Public License version 3
+    (ffmpeg-COPYING.GPLv3.txt; FFmpeg's own licensing notes:
+    ffmpeg-LICENSE.md). These are static builds configured with
+    --enable-gpl --enable-version3 and linked with third-party libraries.
+来源 / Obtained from (unmodified):
+    Windows x86-64  gyan.dev "essentials" build 9.1
+                    https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+    macOS           Martin Riedl's release build 9.1 (Apple silicon and
+                    Intel), signed with his Developer ID
+                    https://ffmpeg.martin-riedl.de/
+    Linux x86-64    FFmpeg-Builds n9.1 linux64-gpl, autobuild-2026-11-30-12-45
+                    https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45
+源代码 / Corresponding source:
+    FFmpeg 9.1      https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+                    https://github.com/FFmpeg/FFmpeg/tree/n9.1
+    Build scripts and the exact versions of the linked libraries:
+    Windows         https://www.gyan.dev/ffmpeg/builds/
+    macOS           https://git.martin-riedl.de/ffmpeg/build-script
+    Linux           https://github.com/FFmpeg-Builds/FFmpeg-Builds
+    The keep-downloader maintainers will also provide the corresponding
+    source on request through the project's issue tracker:
+    https://github.com/unijogger/keep-downloader/issues
+
+
+Deno 2.9.8
+----------
+用途 / Purpose: JavaScript runtime yt-dlp needs for YouTube
+主页 / Home:    https://deno.com/
+许可证 / License: MIT (deno-LICENSE.md)
+来源 / Obtained from: the official release builds
+    https://github.com/denoland/deno/releases/tag/v2.9.8
+源代码 / Source: https://github.com/denoland/deno/tree/v2.9.8

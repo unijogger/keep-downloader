@@ -1,0 +1,34 @@
+# 发布文件附带的第三方程序与许可证: 每行一个文件, 由 scripts/tools.sh 下载、核对 SHA-256 后放进发布文件。
+#
+# 字段依次为:
+#   路径       放进发布文件后的路径。licenses/ 开头的放进许可证目录, 其余放在可执行文件旁边。
+#   系统/架构  只放进这个目标的发布文件; * 表示每个目标都放。
+#   SHA-256    下载到的文件的 SHA-256。核对不符时打包失败。
+#   地址       下载地址。必须是不会变的地址: 版本标签下的文件, 不用 latest。
+#   取出的文件 下载到的是 .zip 或 .tar.xz 时, 从中取出的文件; 直接下载可执行文件时省略。
+#
+# 更新版本时同时改 third_party/THIRD-PARTY-NOTICES.txt 里的版本与来源, 步骤见 docs/maintenance.md。
+
+# yt-dlp 2026.12.06 (Unlicense; 打包的可执行文件内含 Python 等组件, 许可证见 THIRD_PARTY_LICENSES.txt)
+yt-dlp.exe  windows/amd64  ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5  https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe
+yt-dlp      darwin/arm64   4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417  https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos
+yt-dlp      darwin/amd64   4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417  https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos
+yt-dlp      linux/amd64    babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046  https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux
+licenses/yt-dlp-LICENSE.txt                *  7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c  https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/LICENSE
+licenses/yt-dlp-THIRD_PARTY_LICENSES.txt   *  510233b06ab5222b087d3384ac82ee3f369fde9991fb71e08175d88b72383584  https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/THIRD_PARTY_LICENSES.txt
+
+# FFmpeg 9.1 (GPLv3 静态构建)。Windows 用 gyan.dev 的 essentials 构建; macOS 用 Martin Riedl 的构建,
+# 有开发者签名; Linux 用 FFmpeg-Builds 的月末构建, 该项目长期保留月末构建。
+ffmpeg.exe  windows/amd64  b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd  https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip  ffmpeg-9.1-essentials_build/bin/ffmpeg.exe
+ffmpeg      darwin/arm64   1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1  https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip  ffmpeg
+ffmpeg      darwin/amd64   35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e  https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip  ffmpeg
+ffmpeg      linux/amd64    1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173  https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz  ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1/bin/ffmpeg
+licenses/ffmpeg-COPYING.GPLv3.txt          *  8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903  https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.1/COPYING.GPLv3
+licenses/ffmpeg-LICENSE.md                 *  e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8  https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.1/LICENSE.md
+
+# Deno 2.9.8 (MIT), yt-dlp 解 YouTube 签名时用的 JS 运行时
+deno.exe    windows/amd64  cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf  https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip  deno.exe
+deno        darwin/arm64   9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e  https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip  deno
+deno        darwin/amd64   4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c  https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-apple-darwin.zip  deno
+deno        linux/amd64    e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609  https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip  deno
+licenses/deno-LICENSE.md                   *  f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588  https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md

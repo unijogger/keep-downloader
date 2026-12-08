@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Keep Downloader
+Comment=Video, audio and article downloader
+Comment[zh_CN]=视频、音频和文章下载器
+Exec=keep-downloader
+Icon=keep-downloader
+Terminal=false
+Categories=Network;AudioVideo;
+Keywords=download;video;audio;article;下载;视频;
+StartupWMClass=keep-downloader

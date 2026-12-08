@@ -1,0 +1,1195 @@
+'use strict';
+
+// Keep Downloader 的界面。在应用窗口里经 Wails 事件接收变化, 在浏览器里经 Server-Sent Events。
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  // 只有应用窗口里有 Wails 运行时; 在浏览器里打开时没有窗口按钮要让位。
+  const inWindow = !!(window.runtime && window.runtime.EventsOn);
+  if (inWindow && /Mac/i.test(navigator.platform)) document.documentElement.dataset.os = 'darwin';
+
+  // ---- 语言 ----
+
+  // 界面语言由页面的 lang 标出 (服务端按设置或系统语言写入), 状态里的 lang 变了时整页换一遍文字。
+  const STRINGS = window.KD_STRINGS;
+  let lang = document.documentElement.lang === 'en' ? 'en' : 'zh';
+  const locale = () => (lang === 'en' ? 'en' : 'zh-CN');
+
+  // t 取当前语言的文字; 函数形式的代入参数。英文缺了的用中文。
+  function t(key, ...args) {
+    let s = STRINGS[lang][key];
+    if (s === undefined) {
+      s = STRINGS.zh[key];
+      if (s === undefined) return key;
+      console.warn('missing string', lang, key);
+    }
+    return typeof s === 'function' ? s(...args) : s;
+  }
+
+  // has 判断某个键有没有文字, 用于按名称查的平台名与插件名。
+  const has = (key) => STRINGS.zh[key] !== undefined;
+
+  // translatePage 把页面里写死的文字换成当前语言: data-i18n 换文字, 其余换对应的属性。
+  function translatePage() {
+    document.documentElement.lang = locale();
+    for (const n of document.querySelectorAll('[data-i18n]')) n.textContent = t(n.dataset.i18n);
+    for (const n of document.querySelectorAll('[data-i18n-title]')) n.title = t(n.dataset.i18nTitle);
+    for (const n of document.querySelectorAll('[data-i18n-aria]')) n.setAttribute('aria-label', t(n.dataset.i18nAria));
+    for (const n of document.querySelectorAll('[data-i18n-placeholder]')) n.placeholder = t(n.dataset.i18nPlaceholder);
+  }
+
+  // 类型: 文章、视频、音频、图片、图集、文档, 与服务端的 contentKind 同一套。
+  const KINDS = ['article', 'video', 'audio', 'image', 'gallery', 'document'];
+  const isKind = (k) => KINDS.includes(k);
+  const kindName = (k) => t(isKind(k) ? 'kind.' + k : 'kind.other');
+  const DOC_EXT = /^\.(pdf|docx?|pptx?|xlsx?|epub|txt|md)$/i;
+  const VIEW_TITLES = { found: 'viewFound', saved: 'viewSaved', settings: 'viewSettings' };
+  const ICONS = {
+    video: '<rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.75"/><path d="M6.75 6v4l3.25-2z" fill="currentColor" stroke="none"/>',
+    audio: '<path d="M2.75 7v2M5.25 5v6M7.75 2.75v10.5M10.25 5v6M12.75 7v2"/>',
+    article: '<rect x="2.75" y="1.75" width="10.5" height="12.5" rx="1.75"/><path d="M5.5 5.25h5M5.5 8h5M5.5 10.75h3"/>',
+    image: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.75"/><circle cx="5.75" cy="6.25" r="1.25"/><path d="m2.25 12 3.75-3.5 2.5 2.25 2-1.75 3.5 3"/>',
+    gallery: '<rect x="1.75" y="4.25" width="10" height="9.5" rx="1.5"/><path d="M4.25 2.25h8.5c.83 0 1.5.67 1.5 1.5v7.5"/><circle cx="5" cy="7.5" r="1"/><path d="m2.25 12.75 3-2.75 2 1.75 1.5-1.25 2.5 2.25"/>',
+    document: '<path d="M4.25 1.75h5l3 3v9.5h-8z"/><path d="M9.25 1.75v3h3M6.25 8.75h3.5M6.25 11.25h3.5"/>',
+    file: '<path d="M4.25 1.75h5l3 3v9.5h-8z"/><path d="M9.25 1.75v3h3"/>',
+    all: '<rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1.25"/><rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1.25"/><rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1.25"/><rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1.25"/>',
+    folder: '<path d="M1.75 4.5c0-.83.67-1.5 1.5-1.5h2.88c.4 0 .78.16 1.06.44l1.06 1.06h4.5c.83 0 1.5.67 1.5 1.5v5.75c0 .83-.67 1.5-1.5 1.5h-9.5c-.83 0-1.5-.67-1.5-1.5z"/>',
+    settings: '<path d="M2.25 4.75h7M12.25 4.75h1.5M2.25 11.25h1.5M6.75 11.25h7"/><circle cx="10.75" cy="4.75" r="1.5"/><circle cx="5.25" cy="11.25" r="1.5"/>',
+    power: '<path d="M8 1.75v5.5"/><path d="M4.6 3.9a5.25 5.25 0 1 0 6.8 0"/>',
+    close: '<path d="m5 5 6 6M11 5l-6 6"/>',
+    download: '<path d="M8 2.25v8M4.75 7.25 8 10.5l3.25-3.25M2.75 13.25h10.5"/>',
+    search: '<circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.5 3.5"/>',
+    check: '<path d="m3.25 8.5 3 3 6.5-7"/>',
+    alert: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v3.75"/><circle cx="8" cy="11" r=".5" fill="currentColor"/>',
+  };
+
+  const state = {
+    app: null,
+    view: 'found', // found: 可下载; saved: 已下载; settings: 设置
+    listView: 'found', // 最近看的列表, 在设置里点类型或来源时回到它
+    items: new Map(), // id → 条目
+    order: [], // 新的在前
+    kind: 'all',
+    source: '', // 按来源筛选, 空表示不筛
+    sourcesOpen: false, // 来源多时, 是否已展开全部
+    scope: 'seen',
+    query: '',
+    since: 0, // 代理开启的时间 (毫秒)
+    busy: '', // 正在开启或关闭代理时, 按钮上显示的文字
+    fresh: new Set(), // 刚出现的条目, 渲染时闪一下
+    selected: new Set(), // 勾选的条目, 只会是看得见、还能下载的
+    anchor: null, // 上一次勾选的条目, 按住 Shift 勾选时从它连选到这一条
+    library: null, // 已下载: { dir, items }
+    libVersion: 0, // 每读一次已下载加一, 列表据此判断要不要重建
+    sort: { key: 'saved', desc: true },
+  };
+  const rows = new Map(); // id → { key, node, thumb, cover }
+
+  // ---- 工具 ----
+
+  async function api(path, body) {
+    const init = body === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Keep-Downloader': '1' },
+      body: JSON.stringify(body),
+    };
+    const resp = await fetch(path, init);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data.error || t('requestFailed', resp.status));
+      err.status = resp.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'text') node.textContent = v;
+      else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of children) if (c !== null && c !== undefined && c !== false && c !== '') node.append(c);
+    return node;
+  }
+
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = ICONS[name];
+    return svg;
+  }
+
+  function button(text, onclick, cls, glyph) {
+    return el('button', { class: 'btn' + (cls ? ' ' + cls : ''), type: 'button', onclick }, glyph && icon(glyph), text);
+  }
+
+  function toast(text) {
+    const node = el('div', { class: 'toast', role: 'status', text });
+    $('toasts').append(node);
+    setTimeout(() => node.remove(), 6000);
+  }
+
+  function ask(title, text, okText) {
+    $('confirmTitle').textContent = title;
+    $('confirmText').textContent = text;
+    $('confirmOk').textContent = okText;
+    const d = $('confirm');
+    d.returnValue = '';
+    d.showModal();
+    return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
+  }
+
+  function openURL(url) {
+    if (window.runtime && window.runtime.BrowserOpenURL) window.runtime.BrowserOpenURL(url);
+    else window.open(url, '_blank', 'noopener');
+  }
+
+  function titleOf(m) {
+    if (m.Title && m.Title.trim()) return m.Title.trim();
+    const first = (m.Description || '').trim().split('\n')[0].trim();
+    return first || t('untitled');
+  }
+
+  // sourceName 是来源的显示名: 认得的平台按当前语言, 网站的域名原样。
+  function sourceName(s) {
+    return has('source.' + s) ? t('source.' + s) : s || '';
+  }
+
+  // foundSource 是条目来自哪里: 平台名, 没有时用网站的域名。
+  function foundSource(m) {
+    return m.SourcePlatform || m.Domain || '';
+  }
+
+  // kindOf 是条目的类型。视频号的图集报成 article, 单列为图集; 文档按扩展名认。
+  function kindOf(m) {
+    if (m.OtherData && m.OtherData.media_kind === 'gallery') return 'gallery';
+    if (isKind(m.Classify)) return m.Classify;
+    if (DOC_EXT.test(m.Suffix || '')) return 'document';
+    return m.Classify || '';
+  }
+
+  // excerptOf 是文章说明文字里标题之外的第一行: 文章常常没有封面, 靠它认出是哪一篇。
+  function excerptOf(m, title) {
+    const kind = kindOf(m);
+    if (kind !== 'article' && kind !== 'document') return '';
+    const lines = (m.Description || '').split('\n').map((x) => x.trim()).filter((x) => x && x !== title);
+    return lines[0] || '';
+  }
+
+  function duration(sec) {
+    sec = Math.round(sec);
+    const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
+    const mm = h ? String(m).padStart(2, '0') : String(m);
+    return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+  }
+
+  // shortDate 是列表里的下载时间: 今天、昨天带时刻, 更早的只写日期。
+  // grouped 表示列表已按今天、昨天分组, 这两组里只写时刻。
+  function shortDate(ms, grouped) {
+    const d = new Date(ms), now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((day(now) - day(d)) / 86400000);
+    const hm = lang === 'en'
+      ? d.toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' })
+      : String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    if (days <= 1 && grouped) return hm;
+    if (days === 0) return t('today') + ' ' + hm;
+    if (days === 1) return t('yesterday') + ' ' + hm;
+    const sameYear = d.getFullYear() === now.getFullYear();
+    if (lang === 'en') return d.toLocaleDateString('en', sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
+    if (sameYear) return `${d.getMonth() + 1}月${d.getDate()}日`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+
+  // dateGroup 是已下载列表里的分组: 今天、昨天、过去 7 天、过去 30 天, 更早的按月份。
+  function dateGroup(ms) {
+    const d = new Date(ms), now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((day(now) - day(d)) / 86400000);
+    if (days <= 0) return t('today');
+    if (days === 1) return t('yesterday');
+    if (days < 7) return t('last7');
+    if (days < 30) return t('last30');
+    const sameYear = d.getFullYear() === now.getFullYear();
+    if (lang === 'en') return d.toLocaleDateString('en', sameYear ? { month: 'long' } : { year: 'numeric', month: 'long' });
+    if (sameYear) return `${d.getMonth() + 1}月`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+  }
+
+  // shortPath 只留路径的最后两段, 完整路径放在提示里。
+  function shortPath(p) {
+    const sep = p.includes('\\') ? '\\' : '/';
+    const parts = p.split(/[\\/]+/).filter(Boolean);
+    return parts.length <= 2 ? p : '…' + sep + parts.slice(-2).join(sep);
+  }
+
+  function matchesQuery(...fields) {
+    if (!state.query) return true;
+    return fields.join('\n').toLowerCase().includes(state.query.toLowerCase());
+  }
+
+  // ---- 状态 ----
+
+  async function loadState() {
+    applyState(await api('/api/state'));
+  }
+
+  function applyState(s) {
+    if (s.lang && s.lang !== lang) setLang(s.lang);
+    const was = state.app && state.app.capturing;
+    const oldDir = state.app && state.app.settings.save_dir;
+    state.app = s;
+    if (!s.capturing) state.since = 0;
+    else if (s.capture_since) state.since = s.capture_since;
+    else if (!was || !state.since) state.since = Date.now();
+    renderChrome();
+    render();
+    requestAnimationFrame(() => document.documentElement.classList.remove('preload'));
+    if (oldDir !== undefined && oldDir !== s.settings.save_dir) loadLibrary();
+  }
+
+  let ticker = 0;
+
+  function renderChrome() {
+    const s = state.app;
+    if (inWindow) document.documentElement.dataset.os = s.os || '';
+    $('app').classList.toggle('proxy-on', s.capturing);
+    $('deckLabel').textContent = t(s.capturing ? 'proxyOn' : 'proxyOff');
+    setProxyButton($('proxyBtn'));
+    $('timecode').hidden = !s.capturing;
+    clearInterval(ticker);
+    if (s.capturing) {
+      renderTimecode();
+      ticker = setInterval(renderTimecode, 1000);
+    }
+    const mod = s.os === 'darwin' ? '⌘' : 'Ctrl+';
+    $('searchKey').textContent = mod + 'F';
+    const keys = { found: '1', saved: '2', settings: ',' };
+    for (const b of document.querySelectorAll('[data-view]')) b.title = mod + keys[b.dataset.view];
+    $('updateBtn').hidden = !s.update;
+    if (s.update) $('updateVersion').textContent = s.update.version;
+  }
+
+  function renderTimecode() {
+    const sec = Math.max(0, Math.floor((Date.now() - state.since) / 1000));
+    const parts = [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60];
+    $('timecode').textContent = parts.map((n) => String(n).padStart(2, '0')).join(':');
+  }
+
+  // setProxyButton 让侧栏的按钮显示代理的开或关。开着时按钮退成普通按钮, 颜色留给上面的指示灯。
+  function setProxyButton(btn) {
+    const on = state.app.capturing;
+    btn.className = 'btn block' + (on ? '' : ' primary');
+    btn.replaceChildren(icon('power'), state.busy || t(on ? 'turnOff' : 'turnOn'));
+    btn.disabled = !!state.busy;
+  }
+
+  function setBusy(text) {
+    state.busy = text;
+    renderChrome();
+    render();
+  }
+
+  // toggleProxy 开启或关闭代理。根证书还没被信任时先装证书: 不装的话, 经过本程序的 HTTPS 网站打不开。
+  async function toggleProxy() {
+    if (state.busy) return;
+    const starting = !state.app.capturing;
+    try {
+      if (starting && !state.app.trusted) {
+        setBusy(t('installingCert'));
+        if (!(await installCert())) return;
+      }
+      setBusy(t(starting ? 'turningOn' : 'turningOff'));
+      applyState(await api('/api/capture', { on: starting }));
+    } catch (e) {
+      if (e.status === 409 && e.data.other) {
+        setBusy('');
+        const ok = await ask(t('takeoverTitle'), t('takeoverText', e.data.other), t('takeover'));
+        if (ok) {
+          try {
+            setBusy(t('turningOn'));
+            applyState(await api('/api/capture', { on: true, use_upstream: true }));
+          } catch (e2) {
+            toast(e2.message);
+          }
+        }
+      } else {
+        toast(e.message);
+      }
+    } finally {
+      setBusy('');
+    }
+  }
+
+  // installCert 把根证书交给系统信任, 系统会弹出确认窗口。返回证书现在是否被信任。
+  async function installCert() {
+    try {
+      const r = await api('/api/cert/install', {});
+      await loadState();
+      if (r.note) toast(r.note);
+    } catch (e) {
+      await loadState().catch(() => {});
+      toast(t('certNotInstalled') + e.message);
+      return false;
+    }
+    if (!state.app.trusted) toast(t('certNotTrustedYet'));
+    return state.app.trusted;
+  }
+
+  async function checkCert() {
+    try {
+      applyState(await api('/api/cert/check', {}));
+      if (!state.app.trusted) toast(t('certStillUntrusted'));
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  // ---- 渲染 ----
+
+  function render() {
+    if (!state.app) return;
+    renderSide();
+    const v = state.view;
+    $('viewTitle').textContent = t(VIEW_TITLES[v]);
+    $('searchBox').hidden = v === 'settings';
+    $('savedFolderBtn').hidden = v !== 'saved';
+    $('foundPanel').hidden = v !== 'found';
+    $('savedPanel').hidden = v !== 'saved';
+    $('settingsView').hidden = v !== 'settings';
+    $('banner').hidden = v === 'settings' || !state.app.capturing || state.app.trusted;
+    renderFilters();
+    if (v === 'found') renderFound();
+    else if (v === 'saved') renderSaved();
+    else {
+      $('viewCount').textContent = '';
+      renderSettings();
+    }
+  }
+
+  let renderQueued = false;
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      render();
+    });
+  }
+
+  // facetRows 是当前列表 (可下载或已下载) 里每一条的类型与来源, 侧栏据此计数。
+  function facetRows() {
+    if (state.listView === 'saved') {
+      return (state.library ? state.library.items : []).map((x) => ({ kind: x.kind, source: x.source || '' }));
+    }
+    return foundItems().filter(inScope).map((it) => ({ kind: kindOf(it.media), source: foundSource(it.media) }));
+  }
+
+  // renderSide 更新侧栏的计数。类型的计数只按来源筛, 来源的计数只按类型筛:
+  // 选了一个来源, 仍看得出它下面各类型有几条, 反过来也一样。
+  function renderSide() {
+    const scoped = foundItems().filter(inScope);
+    const lib = state.library ? state.library.items : null;
+    for (const node of document.querySelectorAll('[data-vcount]')) {
+      const n = node.dataset.vcount === 'found' ? scoped.length : (lib ? lib.length : 0);
+      node.textContent = n ? String(n) : '';
+    }
+    const facets = facetRows();
+    const counts = { all: 0 };
+    for (const f of facets) {
+      if (state.source && f.source !== state.source) continue;
+      counts.all++;
+      counts[f.kind] = (counts[f.kind] || 0) + 1;
+    }
+    for (const node of document.querySelectorAll('[data-count]')) node.textContent = counts[node.dataset.count] || '';
+    renderSources(facets);
+  }
+
+  // 来源按条数从多到少排, 先列 SOURCE_TOP 个, 其余的收在「更多」里。
+  // 列表里有哪些来源就列哪些, 不随类型筛选增减, 免得点一个类型, 来源跟着塌掉。
+  const SOURCE_TOP = 5; // 默认窗口里, 类型与五个来源加上「更多」正好排得下, 不被底部的设置挡住
+  let sourcesKey = '';
+  function renderSources(facets) {
+    const total = new Map(), shown = new Map();
+    for (const f of facets) {
+      if (!f.source) continue;
+      total.set(f.source, (total.get(f.source) || 0) + 1);
+      if (state.kind === 'all' || f.kind === state.kind) shown.set(f.source, (shown.get(f.source) || 0) + 1);
+    }
+    const list = [...total.keys()].sort((a, b) => total.get(b) - total.get(a) || sourceName(a).localeCompare(sourceName(b), locale()));
+    if (state.source && !total.has(state.source)) list.unshift(state.source);
+    const fold = !state.sourcesOpen && list.length > SOURCE_TOP + 1; // 只多出一个时直接列出, 不为它折叠
+    const visible = fold ? list.slice(0, SOURCE_TOP) : list;
+    if (fold && state.source && !visible.includes(state.source)) visible.push(state.source);
+    const rest = list.length - visible.length;
+    const key = [visible.map((x) => x + ':' + (shown.get(x) || 0)).join(','), state.source, rest].join('\u0001');
+    $('sourceNav').hidden = list.length === 0;
+    if (key === sourcesKey) return;
+    sourcesKey = key;
+    const items = visible.map((src) => {
+      const on = src === state.source;
+      const name = sourceName(src);
+      return el('button', {
+        class: 'nav-item' + (on ? ' active' : ''), type: 'button', 'aria-current': on ? 'true' : null,
+        title: on ? t('sourceActiveTitle') : null, onclick: () => setSource(on ? '' : src),
+      },
+      el('span', { class: 'source-dot', 'aria-hidden': 'true', text: name.slice(0, 1).toUpperCase() }),
+      el('span', { class: 'nav-label', text: name }),
+      el('span', { class: 'count num', text: shown.get(src) ? String(shown.get(src)) : '' }));
+    });
+    if (rest > 0) {
+      items.push(el('button', { class: 'source-more', type: 'button', text: t('moreSources', rest), onclick: () => {
+        state.sourcesOpen = true;
+        render();
+      } }));
+    }
+    $('sourceList').replaceChildren(...items);
+  }
+
+  // renderFilters 在标题旁列出生效中的筛选, 点叉清掉那一项。
+  function renderFilters() {
+    const box = $('filters');
+    const on = state.view !== 'settings';
+    const kind = on && state.kind !== 'all' ? state.kind : '';
+    const source = on ? state.source : '';
+    const key = kind + '\u0001' + source;
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    const chip = (text, title, clear) => el('button', { class: 'filter', type: 'button', title, onclick: clear }, text, icon('close'));
+    box.replaceChildren(...[
+      kind && chip(t('kinds.' + kind), t('clearKindFilter'), () => setKind('all')),
+      source && chip(sourceName(source), t('clearSourceFilter'), () => setSource('')),
+    ].filter(Boolean));
+  }
+
+  // ---- 空列表 ----
+
+  // emptyState 是列表空着时面板中间的说明: 图标、一句标题、怎么做, 以及能直接点的按钮。
+  function emptyState({ glyph, live, title, text, actions }) {
+    return el('div', { class: 'empty-box' },
+      el('div', { class: 'empty-icon' + (live ? ' live' : '') }, icon(glyph)),
+      el('h2', { text: title }),
+      text && el('p', {}, ...[].concat(text)),
+      actions && el('div', { class: 'empty-actions' }, ...actions));
+  }
+
+  // showEmpty 显示或隐藏一个面板的空列表说明; key 没变时不重建, 免得按钮丢掉焦点。
+  function showEmpty(id, empty) {
+    const box = $(id);
+    box.hidden = !empty;
+    if (!empty) {
+      box.dataset.key = '';
+      return;
+    }
+    if (box.dataset.key === empty.key) return;
+    box.dataset.key = empty.key;
+    box.replaceChildren(empty.build());
+  }
+
+  function searchEmpty() {
+    return {
+      key: 'query\u0001' + state.query,
+      build: () => emptyState({
+        glyph: 'search', title: t('noResults', state.query), text: t('noResultsText'),
+        actions: [button(t('clearSearch'), clearSearch)],
+      }),
+    };
+  }
+
+  // filterEmpty 是筛选后什么都不剩时的说明; done 表示是已下载的列表。
+  function filterEmpty(done) {
+    const what = t('kindsInText.' + (isKind(state.kind) ? state.kind : 'all'));
+    const title = state.source ? t('emptyFromSource', what, sourceName(state.source), done) : t('emptyKind', what, done);
+    return {
+      key: 'filter\u0001' + title,
+      build: () => emptyState({
+        glyph: state.kind === 'all' ? 'all' : state.kind, title,
+        actions: [button(t('showAll'), clearFilters)],
+      }),
+    };
+  }
+
+  function foundEmpty(all) {
+    if (state.query) return searchEmpty();
+    if (all.length) {
+      if (state.scope === 'seen' && !all.some(inScope)) {
+        return {
+          key: 'preloaded\u0001' + all.length,
+          build: () => emptyState({
+            glyph: 'download', title: t('noneOpened'), text: t('preloaded', all.length),
+            actions: [button(t('viewAll'), () => setScope('all'))],
+          }),
+        };
+      }
+      return filterEmpty(false);
+    }
+    if (!state.app.capturing) {
+      return {
+        key: 'idle',
+        build: () => emptyState({
+          glyph: 'power', title: t('proxyOff'),
+          text: [t('idleText')[0], el('br'), t('idleText')[1]],
+        }),
+      };
+    }
+    return {
+      key: 'waiting',
+      build: () => emptyState({
+        glyph: 'download', live: true, title: t('waiting'),
+        text: t('waitingText'),
+      }),
+    };
+  }
+
+  // ---- 可下载 ----
+
+  async function loadItems() {
+    const list = await api('/api/items');
+    state.items = new Map();
+    state.order = [];
+    for (const it of list) {
+      state.items.set(it.media.Id, it);
+      state.order.push(it.media.Id);
+    }
+    render();
+  }
+
+  function foundItems() {
+    return state.order.map((id) => state.items.get(id));
+  }
+
+  function inScope(it) {
+    return state.scope === 'all' || it.played;
+  }
+
+  function matches(it) {
+    const m = it.media;
+    if (state.kind !== 'all' && kindOf(m) !== state.kind) return false;
+    if (state.source && foundSource(m) !== state.source) return false;
+    return matchesQuery(titleOf(m), m.Author || '', sourceName(foundSource(m)));
+  }
+
+  // canSave 表示条目可以勾选来下载: 还没下载, 或上次下载失败。
+  function canSave(it) {
+    return it.state === '' || it.state === 'error';
+  }
+
+  function shownFound() {
+    return foundItems().filter(inScope).filter(matches);
+  }
+
+  function renderFound() {
+    const all = foundItems();
+    const shown = all.filter(inScope).filter(matches);
+    // 勾选只留在看得见、还能下载的条目上: 筛选后看不见的不会被一起下载。
+    const pickable = shown.filter(canSave).map((it) => it.media.Id);
+    const keep = new Set(pickable);
+    for (const id of state.selected) if (!keep.has(id)) state.selected.delete(id);
+    renderPickHead(pickable.length);
+    $('viewCount').textContent = shown.length ? String(shown.length) : '';
+    // 列表完全是空的时候, 范围、勾选和清空都没有用处, 整条收起来。
+    $('foundHead').hidden = all.length === 0;
+
+    const list = $('list');
+    if (!shown.length) {
+      list.hidden = true;
+      list.replaceChildren();
+      showEmpty('foundEmpty', foundEmpty(all));
+      state.fresh.clear();
+      return;
+    }
+    showEmpty('foundEmpty', null);
+    list.hidden = false;
+    // 只移动和替换变了的行, 不动的行留在原处: 封面不重新加载, 按钮也不丢焦点。
+    let cur = list.firstChild;
+    for (const node of shown.map(row)) {
+      if (node === cur) cur = cur.nextSibling;
+      else list.insertBefore(node, cur);
+    }
+    while (cur) {
+      const next = cur.nextSibling;
+      cur.remove();
+      cur = next;
+    }
+    state.fresh.clear();
+    for (const id of rows.keys()) if (!state.items.has(id)) rows.delete(id);
+  }
+
+  function renderPickHead(pickable) {
+    const n = state.selected.size;
+    const all = $('pickAll');
+    all.classList.toggle('off', pickable === 0);
+    all.disabled = pickable === 0;
+    all.checked = n > 0 && n === pickable;
+    all.indeterminate = n > 0 && n < pickable;
+    $('pickActions').hidden = n === 0;
+    $('pickCount').textContent = t('selected', n);
+    $('downloadSelected').replaceChildren(icon('download'), t('downloadN', n));
+  }
+
+  function rowKey(it) {
+    const m = it.media;
+    return [it.state, it.queued, it.progress, it.error, it.path, m.Title, m.Description, m.Author,
+      m.Duration, m.CoverUrl, kindOf(m), foundSource(m)].join('\u0001');
+  }
+
+  function row(it) {
+    const id = it.media.Id;
+    const key = rowKey(it);
+    const old = rows.get(id);
+    let node;
+    if (old && old.key === key) {
+      node = old.node;
+    } else {
+      const thumb = old && old.cover === it.media.CoverUrl ? old.thumb : buildThumb(it.media);
+      node = buildRow(it, thumb);
+      if (old && old.node.parentNode) old.node.replaceWith(node);
+      rows.set(id, { key, node, thumb, cover: it.media.CoverUrl });
+    }
+    const picked = state.selected.has(id);
+    node.classList.toggle('selected', picked);
+    const box = node.firstChild;
+    if (box.type === 'checkbox') box.checked = picked;
+    if (state.fresh.has(id)) {
+      node.classList.remove('fresh');
+      void node.offsetWidth; // 让动画重新开始
+      node.classList.add('fresh');
+    }
+    return node;
+  }
+
+  // buildThumb 是条目左边的一块。有封面就放封面; 没有封面或加载不出来时 (文章多半没有),
+  // 同样大小的一块写上类型和来自哪个网站, 行仍然对齐。
+  function buildThumb(m) {
+    const kind = kindOf(m);
+    const box = el('div', { class: 'thumb' });
+    const dur = m.Duration > 0 ? [el('span', { class: 'thumb-dur', text: duration(m.Duration) })] : [];
+    const asTile = () => {
+      box.className = 'thumb tile';
+      box.replaceChildren(icon(isKind(kind) ? kind : 'file'),
+        el('span', { class: 'tile-site', text: sourceName(foundSource(m)) || kindName(kind) }), ...dur);
+    };
+    if (/^https?:\/\//i.test(m.CoverUrl || '')) {
+      const img = el('img', { src: m.CoverUrl, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+      img.addEventListener('error', asTile, { once: true });
+      box.append(img, ...dur);
+    } else {
+      asTile();
+    }
+    return box;
+  }
+
+  function buildRow(it, thumb) {
+    const m = it.media;
+    const id = m.Id;
+    const title = titleOf(m);
+    const excerpt = excerptOf(m, title);
+    const meta = el('div', { class: 'item-meta' },
+      el('span', { class: 'kind-tag', text: kindName(kindOf(m)) }),
+      sourceName(foundSource(m)) && el('span', { text: sourceName(foundSource(m)) }),
+      m.Author && el('span', { text: m.Author }));
+    const main = el('div', { class: 'item-main' }, el('div', { class: 'item-title', title, text: title }),
+      excerpt && el('div', { class: 'item-excerpt', title: excerpt, text: excerpt }), meta);
+    if (it.state === 'saving' && !it.queued) {
+      const pct = /^(\d{1,3})%$/.exec(it.progress || '');
+      const fill = el('i');
+      if (pct) fill.style.width = Math.min(100, Number(pct[1])) + '%';
+      main.append(el('div', { class: 'item-progress' + (pct ? '' : ' indeterminate') }, fill));
+    }
+    if (it.error) main.append(el('div', { class: 'item-error', text: it.error }));
+    const pick = canSave(it)
+      ? el('input', { type: 'checkbox', class: 'pick', 'aria-label': t('selectItem', title), onclick: (e) => togglePick(id, e) })
+      : el('span', { class: 'pick' });
+    return el('li', { class: 'item' }, pick, thumb, main, actions(it));
+  }
+
+  function actions(it) {
+    const id = it.media.Id;
+    const box = el('div', { class: 'item-actions' });
+    if (it.state === 'saving') {
+      box.append(el('span', { class: 'progress-text', text: it.queued ? t('queued') : (it.progress || t('preparing')) }),
+        button(t('cancel'), () => act('/api/items/cancel', id), 'ghost'));
+    } else if (it.state === 'saved') {
+      box.append(el('span', { class: 'saved-mark' }, icon('check'), t('downloaded')),
+        button(t('open'), () => act('/api/items/open', id)),
+        button(t('showInFolder'), () => act('/api/items/reveal', id), 'ghost'));
+    } else {
+      box.append(button(t(it.state === 'error' ? 'retry' : 'download'), () => act('/api/items/save', id), 'tonal', 'download'));
+    }
+    return box;
+  }
+
+  async function act(path, id) {
+    try {
+      await api(path, { id });
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  // ---- 勾选与批量下载 ----
+
+  function togglePick(id, e) {
+    const on = e.target.checked;
+    const set = (x) => (on ? state.selected.add(x) : state.selected.delete(x));
+    if (e.shiftKey && state.anchor && state.anchor !== id) {
+      const ids = shownFound().filter(canSave).map((it) => it.media.Id);
+      const i = ids.indexOf(state.anchor), j = ids.indexOf(id);
+      if (i >= 0 && j >= 0) ids.slice(Math.min(i, j), Math.max(i, j) + 1).forEach(set);
+    }
+    set(id);
+    state.anchor = id;
+    render();
+  }
+
+  function pickAll() {
+    const ids = shownFound().filter(canSave).map((it) => it.media.Id);
+    const allOn = ids.length > 0 && ids.every((id) => state.selected.has(id));
+    state.selected = new Set(allOn ? [] : ids);
+    state.anchor = null;
+    render();
+  }
+
+  function clearPick() {
+    state.selected.clear();
+    state.anchor = null;
+    render();
+  }
+
+  // downloadSelected 按列表里的先后下载勾选的条目。程序同时只下载几条, 其余的显示「排队中」。
+  async function downloadSelected() {
+    const ids = shownFound().map((it) => it.media.Id).filter((id) => state.selected.has(id));
+    clearPick();
+    try {
+      await api('/api/items/save-many', { ids });
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  // ---- 已下载 ----
+
+  let libRequest = null;
+  // loadLibrary 重新读存储位置里的记录; 正在读时不重复发请求, 读完再读一次。
+  function loadLibrary() {
+    if (libRequest) {
+      libRequest.again = true;
+      return;
+    }
+    libRequest = { again: false };
+    api('/api/library')
+      .then((lib) => {
+        state.library = lib;
+        state.libVersion++;
+        render();
+      })
+      .catch((e) => toast(e.message))
+      .finally(() => {
+        const again = libRequest.again;
+        libRequest = null;
+        if (again) loadLibrary();
+      });
+  }
+
+  let libTimer = 0;
+  function loadLibrarySoon() {
+    clearTimeout(libTimer);
+    libTimer = setTimeout(loadLibrary, 400);
+  }
+
+  const SORTS = {
+    title: { text: true, get: (x) => x.title },
+    source: { text: true, get: (x) => sourceName(x.source) },
+    author: { text: true, get: (x) => x.author || '' },
+    duration: { get: (x) => x.duration || 0 },
+    saved: { get: (x) => x.saved },
+  };
+
+  function sortedLibrary() {
+    const lib = state.library;
+    const items = lib.items.filter((x) => (state.kind === 'all' || x.kind === state.kind)
+      && (!state.source || x.source === state.source)
+      && matchesQuery(x.title, x.author || '', sourceName(x.source), x.file));
+    const { key, desc } = state.sort;
+    const s = SORTS[key];
+    const cmp = s.text
+      ? (a, b) => s.get(a).localeCompare(s.get(b), locale()) || b.saved - a.saved
+      : (a, b) => s.get(a) - s.get(b) || b.saved - a.saved;
+    return items.sort((a, b) => (desc ? cmp(b, a) : cmp(a, b)));
+  }
+
+  function savedEmpty(lib) {
+    if (state.query) return searchEmpty();
+    if (lib.items.length) return filterEmpty(true);
+    return {
+      key: 'none\u0001' + lib.dir + '\u0001' + lang,
+      build: () => emptyState({
+        glyph: 'folder', title: t('nothingSaved'),
+        text: t('nothingSavedText', el('span', { class: 'nobr', title: lib.dir, text: shortPath(lib.dir) })),
+        actions: [button(t('goToFound'), () => setView('found'))],
+      }),
+    };
+  }
+
+  let savedSig = '';
+  function renderSaved() {
+    const lib = state.library;
+    for (const b of document.querySelectorAll('[data-sort]')) {
+      if (b.dataset.sort === state.sort.key) b.dataset.dir = state.sort.desc ? 'desc' : 'asc';
+      else delete b.dataset.dir;
+    }
+    if (!lib) {
+      $('viewCount').textContent = '';
+      $('savedTable').hidden = true;
+      showEmpty('savedEmpty', null);
+      return;
+    }
+    const items = sortedLibrary();
+    $('viewCount').textContent = items.length ? String(items.length) : '';
+    if (!items.length) {
+      $('savedTable').hidden = true;
+      savedSig = '';
+      showEmpty('savedEmpty', savedEmpty(lib));
+      return;
+    }
+    showEmpty('savedEmpty', null);
+    $('savedTable').hidden = false;
+    // 可下载里有新条目时也会重新渲染; 已下载的列表没变就不重建, 免得行在指针下闪动。
+    const sig = [state.libVersion, state.kind, state.source, state.query, state.sort.key, state.sort.desc].join('\u0001');
+    if (sig === savedSig) return;
+    savedSig = sig;
+    if (state.sort.key !== 'saved') {
+      $('savedRows').replaceChildren(...items.map((it) => savedRow(it, false)));
+      return;
+    }
+    // 按下载时间排序时分组, 条目多了也容易找到某一段时间下载的。
+    const nodes = [];
+    let group = null;
+    for (const it of items) {
+      const name = dateGroup(it.saved);
+      if (!group || group.name !== name) {
+        group = { name, n: 0, count: el('span', { class: 'num' }) };
+        nodes.push(el('li', { class: 'sgroup', role: 'presentation' }, name, group.count));
+      }
+      group.n++;
+      group.count.textContent = String(group.n);
+      nodes.push(savedRow(it, true));
+    }
+    $('savedRows').replaceChildren(...nodes);
+  }
+
+  function savedRow(it, grouped) {
+    const open = () => libAct('/api/library/open', it.id);
+    return el('li', {
+      class: 'srow',
+      tabindex: '0',
+      ondblclick: (e) => { if (!e.target.closest('button')) open(); },
+      onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); },
+    },
+    el('span', { class: 'sicon' }, icon(isKind(it.kind) ? it.kind : 'file')),
+    el('span', { class: 'stitle', title: `${it.title}\n${it.file}`, text: it.title }),
+    el('span', { class: 'scell c-src', text: sourceName(it.source) }),
+    el('span', { class: 'scell c-author', title: it.author || null, text: it.author || '' }),
+    el('span', { class: 'scell c-dur num', text: it.duration > 0 ? duration(it.duration) : '' }),
+    el('span', { class: 'scell c-date', title: new Date(it.saved).toLocaleString(locale(), lang === 'en' ? {} : { hour12: false }), text: shortDate(it.saved, grouped) }),
+    el('span', { class: 'srow-actions' },
+      button(t('open'), open, 'small'),
+      button(t('showInFolder'), () => libAct('/api/library/reveal', it.id), 'ghost small'),
+      it.url && button(t('originalPage'), () => openURL(it.url), 'ghost small')));
+  }
+
+  async function libAct(path, id) {
+    try {
+      await api(path, { id });
+    } catch (e) {
+      toast(e.message);
+      loadLibrary(); // 文件可能被移走了, 重新读一次
+    }
+  }
+
+  function setSort(key) {
+    if (state.sort.key === key) state.sort.desc = !state.sort.desc;
+    else state.sort = { key, desc: !SORTS[key].text };
+    render();
+  }
+
+  // ---- 设置 ----
+
+  // renderSettings 把设置填进设置页。正在输入的框和没保存成功的框不改, 免得冲掉用户写的内容。
+  function renderSettings() {
+    const s = state.app;
+    const cfg = s.settings;
+    const active = document.activeElement;
+    const fill = (input, value) => {
+      if (input !== active && input.getAttribute('aria-invalid') !== 'true') input.value = value;
+    };
+    // 应用窗口里用系统的选择文件夹窗口; 在浏览器里打开时直接填写路径。
+    $('saveDirText').hidden = !s.choose_dir;
+    $('chooseDirBtn').hidden = !s.choose_dir;
+    $('saveDir').hidden = s.choose_dir;
+    $('saveDirHint').hidden = s.choose_dir;
+    $('saveDirText').textContent = cfg.save_dir || '';
+    fill($('saveDir'), cfg.save_dir || '');
+    if ($('quality') !== active) $('quality').value = String(cfg.quality || 0);
+    fill($('upstream'), cfg.upstream_proxy || '');
+    $('downloadProxy').checked = !!cfg.download_proxy;
+    if ($('language') !== active) $('language').value = cfg.lang || '';
+    renderPlugins();
+    $('certStatus').replaceChildren(s.trusted
+      ? el('span', { class: 'cert-ok' }, icon('check'), t('certTrusted'))
+      : el('span', { class: 'cert-bad' }, icon('alert'), t('certUntrusted')));
+    $('certInstall').hidden = s.trusted;
+    $('aboutVersion').textContent = s.version === 'dev' ? t('devBuild') : 'v' + s.version;
+    $('aboutUpdate').hidden = !s.update;
+    if (s.update) $('aboutUpdate').textContent = t('downloadVersion', s.update.version);
+    $('aboutAddr').textContent = s.addr;
+  }
+
+  // renderPlugins 列出专用插件与各自能下载的内容。没有翻译的插件用程序报的名称。
+  let pluginsSig = '';
+  function renderPlugins() {
+    const list = state.app.adapters || [];
+    const sig = lang + '\u0001' + list.map((a) => a.name).join(',');
+    if (sig === pluginsSig) return;
+    pluginsSig = sig;
+    $('plugins').replaceChildren(...list.map((a) => {
+      const key = 'plugin.' + a.name;
+      return el('div', { class: 'setting' }, el('div', { class: 'setting-text' },
+        el('div', { class: 'setting-label', text: has(key) ? t(key) : a.title }),
+        has(key + '.desc') && el('div', { class: 'setting-hint', text: t(key + '.desc') })));
+    }));
+  }
+
+  // saveSettings 保存一项设置。接口要整份设置, 其余各项按现在的值一起发。
+  async function saveSettings(patch, input, errId) {
+    const cfg = state.app.settings;
+    const body = {
+      save_dir: cfg.save_dir || '',
+      upstream_proxy: cfg.upstream_proxy || '',
+      download_proxy: !!cfg.download_proxy,
+      quality: cfg.quality || 0,
+      lang: cfg.lang || '',
+      ...patch,
+    };
+    try {
+      const s = await api('/api/settings', body);
+      if (input) input.removeAttribute('aria-invalid');
+      if (errId) $(errId).textContent = '';
+      applyState(s);
+    } catch (e) {
+      if (input) input.setAttribute('aria-invalid', 'true');
+      if (errId) $(errId).textContent = e.message;
+      else toast(e.message);
+      render();
+    }
+  }
+
+  // setLang 换界面语言: 页面里写死的文字换一遍, 缓存的行与说明作废, 整页重新绘制。
+  function setLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    translatePage();
+    rows.clear();
+    sourcesKey = '';
+    pluginsSig = '';
+    savedSig = '';
+    $('filters').dataset.key = '';
+    $('foundEmpty').dataset.key = '';
+    $('savedEmpty').dataset.key = '';
+  }
+
+  async function chooseDir() {
+    try {
+      const r = await api('/api/folder/choose', {});
+      if (r.path) await saveSettings({ save_dir: r.path }, null, 'saveDirErr');
+    } catch (e) {
+      $('saveDirErr').textContent = e.message;
+    }
+  }
+
+  // ---- 切换 ----
+
+  function setView(view) {
+    if (state.view === view) return;
+    state.view = view;
+    if (view !== 'settings') state.listView = view;
+    state.selected.clear();
+    state.anchor = null;
+    for (const b of document.querySelectorAll('[data-view]')) {
+      const on = b.dataset.view === view;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+    }
+    if (view === 'saved') loadLibrary();
+    render();
+  }
+
+  function setScope(scope) {
+    state.scope = scope;
+    for (const b of document.querySelectorAll('[data-scope]')) b.setAttribute('aria-selected', String(b.dataset.scope === scope));
+    render();
+  }
+
+  function setKind(kind) {
+    state.kind = kind;
+    for (const b of document.querySelectorAll('[data-kind]')) {
+      const on = b.dataset.kind === kind;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+    }
+    if (state.view === 'settings') setView(state.listView);
+    else render();
+  }
+
+  function setSource(source) {
+    state.source = source;
+    if (state.view === 'settings') setView(state.listView);
+    else render();
+  }
+
+  function clearFilters() {
+    state.source = '';
+    setKind('all');
+  }
+
+  function clearSearch() {
+    $('search').value = '';
+    state.query = '';
+    render();
+  }
+
+  // ---- 实时更新 ----
+
+  function onEvent(ev) {
+    if (ev.type === 'entry') {
+      const id = ev.data.media.Id;
+      const prev = state.items.get(id);
+      if (!prev) {
+        state.order.unshift(id);
+        state.fresh.add(id);
+      }
+      state.items.set(id, ev.data);
+      if (ev.data.state === 'saved' && (!prev || prev.state !== 'saved')) loadLibrarySoon();
+      scheduleRender();
+    } else if (ev.type === 'cleared') {
+      rows.clear();
+      loadItems().catch((e) => toast(e.message));
+    } else if (ev.type === 'state') {
+      loadState().catch((e) => toast(e.message));
+    }
+  }
+
+  function subscribe() {
+    const ready = () => loadState().then(loadItems).then(loadLibrary).catch((e) => toast(e.message));
+    if (inWindow) {
+      window.runtime.EventsOn('kd:event', onEvent);
+      ready();
+      return;
+    }
+    const es = new EventSource('/api/events');
+    es.onopen = ready;
+    es.onmessage = (msg) => {
+      try {
+        onEvent(JSON.parse(msg.data));
+      } catch (e) {
+        console.error(e);
+      }
+    };
+  }
+
+  // ---- 绑定 ----
+
+  translatePage();
+  for (const node of document.querySelectorAll('[data-icon]')) node.prepend(icon(node.dataset.icon));
+
+  const openFolder = () => api('/api/folder/open', {}).catch((e) => toast(e.message));
+  const openUpdate = () => state.app && state.app.update && openURL(state.app.update.page);
+
+  $('proxyBtn').addEventListener('click', toggleProxy);
+  $('bannerInstall').addEventListener('click', installCert);
+  $('bannerCheck').addEventListener('click', checkCert);
+  $('certInstall').addEventListener('click', installCert);
+  $('confirmOk').addEventListener('click', () => $('confirm').close('ok'));
+  $('confirmCancel').addEventListener('click', () => $('confirm').close('cancel'));
+  $('savedFolderBtn').addEventListener('click', openFolder);
+  $('openDirBtn').addEventListener('click', openFolder);
+  $('chooseDirBtn').addEventListener('click', chooseDir);
+  $('updateBtn').addEventListener('click', openUpdate);
+  $('aboutUpdate').addEventListener('click', openUpdate);
+  $('saveDir').addEventListener('change', () => saveSettings({ save_dir: $('saveDir').value }, $('saveDir'), 'saveDirErr'));
+  $('upstream').addEventListener('change', () => saveSettings({ upstream_proxy: $('upstream').value }, $('upstream'), 'upstreamErr'));
+  $('quality').addEventListener('change', () => saveSettings({ quality: Number($('quality').value) }));
+  $('language').addEventListener('change', () => saveSettings({ lang: $('language').value }));
+  $('projectLink').addEventListener('click', () => openURL($('projectLink').dataset.url));
+  $('downloadProxy').addEventListener('change', () => saveSettings({ download_proxy: $('downloadProxy').checked }));
+  $('clearBtn').addEventListener('click', async () => {
+    if (await ask(t('clearList'), t('clearListText'), t('clear'))) {
+      api('/api/items/clear', {}).catch((e) => toast(e.message));
+    }
+  });
+  $('pickAll').addEventListener('click', pickAll);
+  $('downloadSelected').addEventListener('click', downloadSelected);
+  $('clearPick').addEventListener('click', clearPick);
+  for (const b of document.querySelectorAll('[data-view]')) b.addEventListener('click', () => setView(b.dataset.view));
+  for (const b of document.querySelectorAll('[data-scope]')) b.addEventListener('click', () => setScope(b.dataset.scope));
+  for (const b of document.querySelectorAll('[data-kind]')) b.addEventListener('click', () => setKind(b.dataset.kind));
+  for (const b of document.querySelectorAll('[data-sort]')) b.addEventListener('click', () => setSort(b.dataset.sort));
+  for (const b of document.querySelectorAll('[data-reveal]')) {
+    b.addEventListener('click', () => api('/api/reveal', { what: b.dataset.reveal }).catch((e) => toast(e.message)));
+  }
+  $('search').addEventListener('input', (e) => {
+    state.query = e.target.value.trim();
+    render();
+  });
+  $('search').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('search').value) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSearch();
+    }
+  });
+
+  const typing = (t) => t instanceof HTMLElement && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'
+    || (t.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes(t.type)));
+
+  document.addEventListener('keydown', (e) => {
+    if ($('confirm').open) return;
+    if (e.key === 'Escape' && state.selected.size) {
+      clearPick();
+      return;
+    }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'f') {
+      e.preventDefault();
+      if (state.view === 'settings') setView(state.listView);
+      $('search').focus();
+      $('search').select();
+    } else if (k === ',') {
+      e.preventDefault();
+      setView('settings');
+    } else if (k === '1' || k === '2') {
+      e.preventDefault();
+      setView(k === '1' ? 'found' : 'saved');
+    } else if (k === 'a' && state.view === 'found' && !typing(e.target)) {
+      e.preventDefault();
+      const ids = shownFound().filter(canSave).map((it) => it.media.Id);
+      state.selected = new Set(ids);
+      render();
+    }
+  });
+  // 回到窗口时重读已下载: 文件可能在文件夹里被移走或删除了。
+  window.addEventListener('focus', () => {
+    if (state.view === 'saved') loadLibrary();
+  });
+
+  subscribe();
+})();

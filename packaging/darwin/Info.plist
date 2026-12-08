@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Keep Downloader.app 的 Info.plist。@VERSION@ 由 scripts/package-app.sh 换成版本号。 -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Keep Downloader</string>
+	<key>CFBundleDisplayName</key>
+	<string>Keep Downloader</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.unijogger.keep-downloader</string>
+	<key>CFBundleExecutable</key>
+	<string>keep-downloader</string>
+	<key>CFBundleIconFile</key>
+	<string>appicon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<!-- 界面有简体中文与英文两套: 系统的文件夹选择窗口等也按这两种语言显示, 其它语言用英文, 与界面的规则相同。
+	     声明了两种语言, macOS 13 起还能在「语言与地区」里为本程序单独选语言。 -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh_CN</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright 2026 keep-downloader contributors. Apache License 2.0.</string>
+	<!-- 列表里的封面图直接从各网站加载, 其中有些地址是 http。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

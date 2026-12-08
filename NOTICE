@@ -1,0 +1,40 @@
+keep-downloader (媒体下载器)
+Copyright 2026 keep-downloader contributors
+
+This product is a fork of res-downloader:
+
+  res-downloader
+  https://github.com/putyy/res-downloader
+  Copyright (c) putyy
+  Licensed under the Apache License, Version 2.0
+
+Use of that code is governed by the Apache License 2.0, a copy of
+which is included in this distribution as LICENSE.
+
+In accordance with Apache License 2.0 §4(b), the files below are
+derived from res-downloader and have been modified:
+
+  internal/sdk/sdk.go           (plugin interface, bridge and media
+                                 types; extended with new fields,
+                                 comment enrichment and fetch)
+  internal/adapters/wx_video.go (WeChat Channels; split out of the
+                                 upstream QQ plugin and largely
+                                 rewritten)
+  internal/adapters/wx_article.go (WeChat Official Accounts; split
+                                 out of the upstream QQ plugin and
+                                 largely rewritten)
+  internal/fetch/downloader.go  (multi-part downloader)
+  internal/fetch/wxdecrypt.go   (XOR step of WeChat Channels video
+                                 decryption)
+
+All other files are original work of the keep-downloader
+contributors. The ISAAC64 key-stream generator in
+internal/fetch/isaac64.go is an independent Go implementation of
+Bob Jenkins' public-domain ISAAC64 algorithm.
+
+Release packages additionally contain yt-dlp, FFmpeg and Deno. They
+are separate programs that keep-downloader runs as child processes,
+each distributed under its own license (FFmpeg under the GNU General
+Public License version 3). Versions, sources and license texts are
+listed in licenses/THIRD-PARTY-NOTICES.txt inside each package, and in
+third_party/THIRD-PARTY-NOTICES.txt in the source repository.

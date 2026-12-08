@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN" class="preload">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Keep Downloader</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/i18n.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="side-drag"></div>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#3a3a40"/>
+            <stop offset="1" stop-color="#18181b"/>
+          </linearGradient>
+        </defs>
+        <rect x="1" y="1" width="30" height="30" rx="7.5" fill="url(#plate)"/>
+        <g fill="none" stroke="#f4f4f5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 8.6v11"/>
+          <path d="m11.4 15.3 4.6 4.6 4.6-4.6"/>
+          <path d="M8.8 21.2v2c0 1 .8 1.9 1.9 1.9h10.6c1 0 1.9-.8 1.9-1.9v-2"/>
+        </g>
+        <circle cx="23.6" cy="9.2" r="2.1" fill="#e5484d"/>
+      </svg>
+      <span class="brand-name">Keep Downloader</span>
+    </div>
+
+    <section class="deck" id="deck" aria-label="代理" data-i18n-aria="proxy">
+      <div class="deck-status">
+        <span class="lamp" aria-hidden="true"></span>
+        <span class="deck-label" id="deckLabel">代理未开启</span>
+        <span class="timecode num" id="timecode" title="代理已开启的时间" data-i18n-title="proxyOnFor" hidden>00:00:00</span>
+      </div>
+      <button class="btn primary block" id="proxyBtn" type="button"></button>
+    </section>
+
+    <nav class="nav" aria-label="列表" data-i18n-aria="lists">
+      <button class="nav-item active" type="button" data-view="found" data-icon="download" aria-current="true">
+        <span class="nav-label" data-i18n="viewFound">可下载</span><span class="badge num" data-vcount="found"></span>
+      </button>
+      <button class="nav-item" type="button" data-view="saved" data-icon="folder">
+        <span class="nav-label" data-i18n="viewSaved">已下载</span><span class="badge num" data-vcount="saved"></span>
+      </button>
+    </nav>
+
+    <nav class="nav kinds" aria-label="按类型筛选" data-i18n-aria="filterByType">
+      <div class="side-title" data-i18n="types">类型</div>
+      <button class="nav-item active" type="button" data-kind="all" data-icon="all" aria-current="true">
+        <span class="nav-label" data-i18n="kinds.all">全部</span><span class="count num" data-count="all"></span>
+      </button>
+      <button class="nav-item" type="button" data-kind="article" data-icon="article">
+        <span class="nav-label" data-i18n="kinds.article">文章</span><span class="count num" data-count="article"></span>
+      </button>
+      <button class="nav-item" type="button" data-kind="video" data-icon="video">
+        <span class="nav-label" data-i18n="kinds.video">视频</span><span class="count num" data-count="video"></span>
+      </button>
+      <button class="nav-item" type="button" data-kind="audio" data-icon="audio">
+        <span class="nav-label" data-i18n="kinds.audio">音频</span><span class="count num" data-count="audio"></span>
+      </button>
+      <button class="nav-item" type="button" data-kind="image" data-icon="image">
+        <span class="nav-label" data-i18n="kinds.image">图片</span><span class="count num" data-count="image"></span>
+      </button>
+      <button class="nav-item" type="button" data-kind="gallery" data-icon="gallery">
+        <span class="nav-label" data-i18n="kinds.gallery">图集</span><span class="count num" data-count="gallery"></span>
+      </button>
+      <button class="nav-item" type="button" data-kind="document" data-icon="document">
+        <span class="nav-label" data-i18n="kinds.document">文档</span><span class="count num" data-count="document"></span>
+      </button>
+    </nav>
+
+    <nav class="nav kinds" id="sourceNav" aria-label="按来源筛选" data-i18n-aria="filterBySource" hidden>
+      <div class="side-title" data-i18n="sources">来源</div>
+      <div class="source-list" id="sourceList"></div>
+    </nav>
+
+    <div class="side-foot">
+      <button class="update" id="updateBtn" type="button" hidden>
+        <span class="update-title"><span data-i18n="newVersion">新版本</span> <span id="updateVersion"></span></span>
+        <span class="update-action" data-i18n="getUpdate">前往下载</span>
+      </button>
+      <button class="nav-item" type="button" data-view="settings" data-icon="settings">
+        <span class="nav-label" data-i18n="viewSettings">设置</span>
+      </button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="toolbar">
+      <h1 class="view-title" id="viewTitle">可下载</h1>
+      <span class="view-count num" id="viewCount"></span>
+      <span class="filters" id="filters"></span>
+      <label class="search" id="searchBox">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.5 3.5"/></svg>
+        <input id="search" type="search" placeholder="搜索标题、作者或来源" aria-label="搜索标题、作者或来源" data-i18n-placeholder="search" data-i18n-aria="search" autocomplete="off" spellcheck="false">
+        <kbd id="searchKey"></kbd>
+      </label>
+      <button class="btn" id="savedFolderBtn" type="button" data-icon="folder" hidden><span data-i18n="openFolder">在文件夹中打开</span></button>
+    </header>
+
+    <div class="banner" id="banner" hidden>
+      <span class="banner-text" data-i18n="certBanner">根证书没有被系统信任，HTTPS 页面上的内容读不到。</span>
+      <button class="btn small" id="bannerInstall" type="button" data-i18n="installCert">安装证书</button>
+      <button class="btn ghost small" id="bannerCheck" type="button" data-i18n="checkAgain">重新检查</button>
+    </div>
+
+    <section class="panel" id="foundPanel">
+      <div class="panel-head" id="foundHead">
+        <input class="pick" id="pickAll" type="checkbox" aria-label="选择全部可以下载的条目" data-i18n-aria="selectAll">
+        <div class="seg" role="tablist" aria-label="显示范围" data-i18n-aria="scope">
+          <button type="button" role="tab" data-scope="seen" aria-selected="true" title="只列出你播放或打开过的内容" data-i18n="scopeSeen" data-i18n-title="scopeSeenTitle">看过的</button>
+          <button type="button" role="tab" data-scope="all" aria-selected="false" title="还包括页面预加载的内容" data-i18n="scopeAll" data-i18n-title="scopeAllTitle">全部</button>
+        </div>
+        <span class="pick-actions" id="pickActions" hidden>
+          <span class="pick-count num" id="pickCount"></span>
+          <button class="btn primary small" id="downloadSelected" type="button"></button>
+          <button class="btn ghost small" id="clearPick" type="button" data-i18n="clearSelection">取消选择</button>
+        </span>
+        <button class="btn ghost small" id="clearBtn" type="button" data-i18n="clearList">清空列表</button>
+      </div>
+      <ol class="list" id="list" hidden></ol>
+      <div class="empty" id="foundEmpty" hidden></div>
+    </section>
+
+    <section class="panel" id="savedPanel" hidden>
+      <div class="table" id="savedTable" hidden>
+        <div class="thead" role="row">
+          <span></span>
+          <button type="button" data-sort="title" data-i18n="colName">名称</button>
+          <button class="c-src" type="button" data-sort="source" data-i18n="colSource">来源</button>
+          <button class="c-author" type="button" data-sort="author" data-i18n="colAuthor">作者</button>
+          <button class="c-dur" type="button" data-sort="duration" data-i18n="colDuration">时长</button>
+          <button class="c-date" type="button" data-sort="saved" data-i18n="colSaved">下载时间</button>
+        </div>
+        <ol class="tbody" id="savedRows"></ol>
+      </div>
+      <div class="empty" id="savedEmpty" hidden></div>
+    </section>
+
+    <section class="settings" id="settingsView" hidden>
+      <div class="settings-inner">
+        <h2 class="group-title" data-i18n="groupGeneral">通用</h2>
+        <div class="group">
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="language" data-i18n="language">语言</label>
+            </div>
+            <div class="setting-control">
+              <select id="language">
+                <option value="" data-i18n="languageSystem">跟随系统</option>
+                <option value="zh" lang="zh-CN">简体中文</option>
+                <option value="en" lang="en">English</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="group-title" data-i18n="groupDownloads">下载</h2>
+        <div class="group">
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="saveDir" data-i18n="downloadLocation">下载位置</label>
+              <div class="setting-value path" id="saveDirText"></div>
+              <div class="setting-hint" id="saveDirHint" data-i18n="fullPathHint">填写完整路径。</div>
+            </div>
+            <div class="setting-control">
+              <input id="saveDir" type="text" spellcheck="false" autocomplete="off">
+              <button class="btn" id="chooseDirBtn" type="button" data-i18n="change">更改…</button>
+              <button class="btn ghost" id="openDirBtn" type="button" data-i18n="open">打开</button>
+            </div>
+            <p class="setting-error" id="saveDirErr" role="alert"></p>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="quality" data-i18n="channelsQuality">视频号画质</label>
+              <div class="setting-hint" data-i18n="channelsQualityHint">下载微信视频号的视频时选用的清晰度。</div>
+            </div>
+            <div class="setting-control">
+              <select id="quality">
+                <option value="0" data-i18n="quality0">原画</option>
+                <option value="1" data-i18n="quality1">超清</option>
+                <option value="2" data-i18n="quality2">高清</option>
+                <option value="3" data-i18n="quality3">标清</option>
+                <option value="4" data-i18n="quality4">流畅</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="group-title" data-i18n="groupNetwork">网络</h2>
+        <div class="group">
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="upstream" data-i18n="upstream">上游代理</label>
+              <div class="setting-hint" data-i18n="upstreamHint">你上网本来要经过的代理。留空表示直接连接。</div>
+            </div>
+            <div class="setting-control">
+              <input id="upstream" type="text" placeholder="例如 127.0.0.1:7890" data-i18n-placeholder="upstreamPlaceholder" spellcheck="false" autocomplete="off">
+            </div>
+            <p class="setting-error" id="upstreamErr" role="alert"></p>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="downloadProxy" data-i18n="downloadViaUpstream">下载时也经过上游代理</label>
+            </div>
+            <div class="setting-control">
+              <label class="switch"><input type="checkbox" role="switch" id="downloadProxy"><span></span></label>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="group-title" data-i18n="groupCert">根证书</h2>
+        <div class="group">
+          <div class="setting">
+            <div class="setting-text">
+              <div class="setting-label" data-i18n="status">状态</div>
+              <div class="setting-value" id="certStatus"></div>
+            </div>
+            <div class="setting-control">
+              <button class="btn" id="certInstall" type="button" data-i18n="installCert">安装证书</button>
+              <button class="btn ghost" type="button" data-reveal="cert" data-i18n="revealCert">在文件夹中显示</button>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="group-title" data-i18n="groupPlugins">专用插件</h2>
+        <p class="group-hint" data-i18n="pluginsHint">这些网站有专门的插件，除了网页正文，还能下载视频、评论等内容。其它网站打开的网页提取正文后列出。</p>
+        <div class="group" id="plugins"></div>
+
+        <h2 class="group-title" data-i18n="groupAbout">关于</h2>
+        <div class="group">
+          <div class="setting about">
+            <div class="setting-text">
+              <div class="setting-label">Keep Downloader</div>
+              <div class="setting-hint" data-i18n="aboutText">开启代理后，在浏览器或其它应用里打开的视频、音频、文章和网页会列在「可下载」里，点「下载」存到这台电脑上。内容只在这台电脑上处理。</div>
+            </div>
+            <div class="setting-control">
+              <span class="setting-value num" id="aboutVersion"></span>
+              <button class="btn small" id="aboutUpdate" type="button" hidden></button>
+            </div>
+          </div>
+          <div class="setting">
+            <div class="setting-text"><div class="setting-label" data-i18n="projectPage">项目主页</div></div>
+            <div class="setting-control">
+              <button class="btn ghost" id="projectLink" type="button" data-url="https://github.com/unijogger/keep-downloader">github.com/unijogger/keep-downloader</button>
+            </div>
+          </div>
+          <div class="setting">
+            <div class="setting-text"><div class="setting-label" data-i18n="license">许可证</div></div>
+            <div class="setting-control"><span class="setting-value">Apache License 2.0</span></div>
+          </div>
+          <div class="setting">
+            <div class="setting-text"><div class="setting-label" data-i18n="proxyAddress">代理地址</div></div>
+            <div class="setting-control"><span class="setting-value num" id="aboutAddr"></span></div>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <div class="setting-label" data-i18n="dataDir">数据目录</div>
+              <div class="setting-hint" data-i18n="dataDirHint">设置、根证书、日志和 yt-dlp 都放在这里。</div>
+            </div>
+            <div class="setting-control"><button class="btn ghost" type="button" data-reveal="data" data-i18n="open">打开</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<dialog class="confirm" id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle"></h2>
+  <p id="confirmText"></p>
+  <footer>
+    <button class="btn ghost" id="confirmCancel" type="button" data-i18n="cancel">取消</button>
+    <button class="btn primary" id="confirmOk" type="button"></button>
+  </footer>
+</dialog>
+</body>
+</html>

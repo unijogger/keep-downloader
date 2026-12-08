@@ -1,0 +1,146 @@
+name: release
+
+# 推送 v*.*.* 标签时打出全部安装包与插件包并发布。
+# 改动打包相关的文件时, 拉取请求上也会打一遍包 (不发布), 好在合并前发现问题。
+on:
+  push:
+    tags: ["v*.*.*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - scripts/package-*.sh
+      - scripts/tools.sh
+      - third_party/tools.lock
+      - cmd/**
+      - go.mod
+
+permissions:
+  contents: read
+
+env:
+  # 标签上打包时核对 VERSION 与标签一致; 拉取请求上为空, 只用 VERSION。
+  EXPECT_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
+  # 附带的 yt-dlp、ffmpeg、deno 按 third_party/tools.lock 下载, 版本不变时复用上次下载的文件。
+  plugin:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tools
+          key: tools-${{ hashFiles('third_party/tools.lock') }}
+      - run: scripts/package-plugin.sh "${EXPECT_VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tools
+          key: tools-${{ hashFiles('third_party/tools.lock') }}
+      - run: |
+          scripts/package-app.sh darwin/arm64 "${EXPECT_VERSION#v}"
+          scripts/package-app.sh darwin/amd64 "${EXPECT_VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tools
+          key: tools-${{ hashFiles('third_party/tools.lock') }}
+      - run: scripts/package-app.sh windows/amd64 "${EXPECT_VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  # 在 Ubuntu 22.04 上打包: 程序要求的 glibc 不低于打包机器上的 (2.35), 这样 Ubuntu 22.04、
+  # Debian 12 及更新的系统都能运行。它们也都有程序窗口需要的 WebKitGTK 4.1。
+  linux:
+    needs: test
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git curl perl unzip xz-utils \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+          # 仓库目录属于另一个用户, 不加这句 go build 读不了 git 信息。
+          git config --global --add safe.directory '*'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tools
+          key: tools-${{ hashFiles('third_party/tools.lock') }}
+      - run: scripts/package-app.sh linux/amd64 "${EXPECT_VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plugin, macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum keep-downloader* > SHA256SUMS && cat SHA256SUMS
+      # 同一版本重发时 (把标签移到新的提交后强制推送), 先删掉已有的 Release 再按这次打出的包重建。
+      # 这一步在所有包都打成功之后才执行, 打包失败时原来的 Release 不受影响。
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

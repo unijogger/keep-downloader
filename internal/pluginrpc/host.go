@@ -1,0 +1,172 @@
+package pluginrpc
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"log"
+	"net/rpc"
+	"sync"
+
+	"github.com/unijogger/keep-downloader/internal/fetch"
+	"github.com/unijogger/keep-downloader/internal/sdk"
+)
+
+// host 是到宿主 Host.* 方法的客户端。宿主连上 host 角色的连接之前, 调用会等待。
+type host struct {
+	ready  chan struct{}
+	once   sync.Once
+	client *rpc.Client
+}
+
+func newHost() *host { return &host{ready: make(chan struct{})} }
+
+func (h *host) attach(c *rpc.Client) {
+	h.once.Do(func() {
+		h.client = c
+		close(h.ready)
+	})
+}
+
+func (h *host) call(method string, args, reply interface{}) error {
+	<-h.ready
+	if reply == nil {
+		reply = &struct{}{}
+	}
+	err := h.client.Call("Host."+method, args, reply)
+	if err != nil && !errors.Is(err, rpc.ErrShutdown) {
+		log.Printf("Host.%s: %v", method, err)
+	}
+	return err
+}
+
+// readBody 向宿主取一次调用里的请求体或响应体。
+func (h *host) readBody(callID, part string) ([]byte, error) {
+	var r hostReadBodyReply
+	if err := h.call("ReadBody", hostReadBodyArgs{CallID: callID, Part: part}, &r); err != nil {
+		return nil, err
+	}
+	return r.Data, nil
+}
+
+func (h *host) config(key string) interface{} {
+	var r hostConfigReply
+	if h.call("GetConfig", hostKeyArgs{Key: key}, &r) != nil {
+		return nil
+	}
+	return r.Value
+}
+
+func (h *host) configString(key string) string {
+	s, _ := h.config(key).(string)
+	return s
+}
+
+func (h *host) configBool(key string) bool {
+	b, _ := h.config(key).(bool)
+	return b
+}
+
+// bridge 为一个适配器生成 Bridge。经 Send 报出的条目在 OtherData 里记下适配器名,
+// 宿主调用 Plugin.Fetch 时据此交回同一个适配器。
+func (h *host) bridge(adapter, version string) *sdk.Bridge {
+	return &sdk.Bridge{
+		GetVersion: func() string { return version },
+		GetResType: func(key string) (bool, bool) {
+			var r hostResTypeReply
+			if h.call("GetResType", hostKeyArgs{Key: key}, &r) != nil {
+				return false, false
+			}
+			return r.Value, r.OK
+		},
+		TypeSuffix: func(mime string) (string, string) {
+			var r hostTypeSuffixReply
+			_ = h.call("TypeSuffix", hostMimeArgs{Mime: mime}, &r)
+			return r.Classify, r.Suffix
+		},
+		MediaIsMarked: func(key string) bool {
+			var r hostMarkedReply
+			_ = h.call("MediaIsMarked", hostKeyArgs{Key: key}, &r)
+			return r.Marked
+		},
+		MarkMedia: func(key string) { _ = h.call("MarkMedia", hostKeyArgs{Key: key}, nil) },
+		GetConfig: h.config,
+		Send: func(t string, data interface{}) {
+			_ = h.call("Send", hostSendArgs{Type: t, Data: sdk.StampAdapter(data, adapter)}, nil)
+		},
+		SaveContent: func(id string, data []byte) {
+			_ = h.call("SaveContent", hostSaveContentArgs{ID: id, Data: data}, nil)
+		},
+		GetContent: func(id string) ([]byte, bool) {
+			var r hostGetContentReply
+			if h.call("GetContent", hostIDArgs{ID: id}, &r) != nil {
+				return nil, false
+			}
+			return r.Data, r.OK
+		},
+		EnrichBySession: func(externalID string, e sdk.CommentEnrichment) {
+			_ = h.call("EnrichBySession", hostEnrichArgs{ExternalID: externalID, Enrichment: e}, nil)
+		},
+		SaveYouTubeCookies:  func(c string) { fetch.SaveCookies("youtube", c) },
+		SaveBilibiliCookies: func(c string) { fetch.SaveCookies("bilibili", c) },
+		Log:                 func(msg string) { log.Print(msg) },
+	}
+}
+
+// lazyBody 是一次调用里的请求体或响应体: 适配器第一次读它时才向宿主取。
+type lazyBody struct {
+	h      *host
+	callID string
+	part   string
+	mu     sync.Mutex
+	loaded bool
+	r      *bytes.Reader
+	err    error
+}
+
+func (b *lazyBody) load() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.loaded {
+		return
+	}
+	b.loaded = true
+	data, err := b.h.readBody(b.callID, b.part)
+	b.r, b.err = bytes.NewReader(data), err
+}
+
+func (b *lazyBody) Read(p []byte) (int, error) {
+	b.load()
+	if b.err != nil {
+		return 0, b.err
+	}
+	return b.r.Read(p)
+}
+
+func (b *lazyBody) Close() error { return nil }
+
+func (b *lazyBody) wasRead() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.loaded
+}
+
+// outgoingBody 决定返回给宿主的正文: 仍是原来那份且没有读过时返回 nil, 宿主保留原正文;
+// 否则读出当前正文全部内容。
+func outgoingBody(body io.ReadCloser, original *lazyBody) *[]byte {
+	if body == nil {
+		empty := []byte{}
+		return &empty
+	}
+	if lb, ok := body.(*lazyBody); ok && lb == original && !lb.wasRead() {
+		return nil
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		log.Printf("read body: %v", err)
+	}
+	if data == nil {
+		data = []byte{}
+	}
+	return &data
+}

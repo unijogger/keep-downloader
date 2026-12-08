@@ -1,0 +1,4 @@
+dist/
+.cache/
+# Windows 资源文件, 打包时临时生成
+*.syso

@@ -33,11 +33,12 @@ var ErrCancelled = errors.New("download cancelled")
 
 // Options 是一次通用下载的参数。
 type Options struct {
-	// Headers 是要重放的请求头, 通常取自播放时浏览器发出的请求; 与连接相关的头会被过滤掉。
+	// Headers 是要重放的请求头, 通常取自播放时浏览器发出的请求; 与连接相关的头会被过滤掉,
+	// 设置了请求头名单 (Env.UseHeaders) 时只发名单里的。
 	Headers map[string]string
-	// Proxy 为 nil 时直连。
+	// Proxy 为 nil 时直连。调用方一般用 ProxyFor 决定。
 	Proxy *url.URL
-	// Tasks 是并发段数, <=0 时取 4。
+	// Tasks 是并发段数, <=0 时取设置里的分段数 (Env.Segments), 没有设置时取 4。
 	Tasks int
 	// Progress 报告已下载字节数与总字节数 (总数未知时为 -1)。
 	Progress func(done, total int64)
@@ -75,7 +76,7 @@ var skippedHeaders = map[string]struct{}{
 // Download 把 rawURL 下载到 path; path 已存在时改名为「名称(1).扩展名」。返回实际写入的路径。
 // 出错时删除写了一半的文件。
 func Download(ctx context.Context, rawURL, path string, opt Options) (string, error) {
-	d := &downloader{url: rawURL, path: path, opt: opt, headers: map[string]string{}}
+	d := &downloader{url: rawURL, path: path, opt: opt, headers: map[string]string{}, allow: headerAllowList(), ua: userAgent()}
 	for k, v := range opt.Headers {
 		if _, skip := skippedHeaders[strings.ToLower(k)]; !skip {
 			d.headers[k] = v
@@ -99,6 +100,8 @@ type downloader struct {
 	path      string
 	opt       Options
 	headers   map[string]string
+	allow     map[string]bool // 请求头名单, nil 表示不限
+	ua        string          // 请求头里没有浏览器标识时用的 User-Agent
 	client    *http.Client
 	file      *os.File
 	total     int64
@@ -138,7 +141,7 @@ func (d *downloader) newRequest(ctx context.Context, method string) (*http.Reque
 		return nil, err
 	}
 	if _, ok := d.headers["User-Agent"]; !ok {
-		req.Header.Set("User-Agent", defaultUA)
+		req.Header.Set("User-Agent", d.ua)
 	}
 	if _, ok := d.headers["Referer"]; !ok {
 		if u, err := url.Parse(d.url); err == nil && u.Scheme != "" && u.Host != "" {
@@ -147,6 +150,18 @@ func (d *downloader) newRequest(ctx context.Context, method string) (*http.Reque
 	}
 	for k, v := range d.headers {
 		req.Header.Set(k, v)
+	}
+	// 有请求头名单时只发名单里的, 上面补的 User-Agent 与 Referer 也一样。名单里没有 User-Agent
+	// 时连 Go 自带的也不发 (值为空的 User-Agent 头不会写出)。
+	if d.allow != nil {
+		for k := range req.Header {
+			if !d.allow[http.CanonicalHeaderKey(k)] {
+				req.Header.Del(k)
+			}
+		}
+		if !d.allow["User-Agent"] {
+			req.Header["User-Agent"] = []string{""}
+		}
 	}
 	return req, nil
 }
@@ -240,7 +255,7 @@ func (d *downloader) split() {
 	}
 	n := d.opt.Tasks
 	if n <= 0 {
-		n = 4
+		n = segments()
 	}
 	if d.total/int64(n) < minPartSize {
 		n = int(d.total / minPartSize)

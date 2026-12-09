@@ -325,7 +325,9 @@ func (p *ZhihuPlugin) emit(c *zhihuContent) {
 		LikeCount:      c.Voteup, // 知乎"赞同"数, 对齐 like 语义
 		CommentCount:   c.CommentCnt,
 		FavCount:       c.Favlists,
-		OtherData:      other,
+		// 只看回答与专栏文章的主文档, 它只在打开这一页时加载; 站内的推荐与列表走接口, 不经过这里。
+		Played:    true,
+		OtherData: other,
 	}
 	if p.bridge.SaveContent != nil {
 		p.bridge.SaveContent(res.Id, []byte(buildZhihuHTML(c)))

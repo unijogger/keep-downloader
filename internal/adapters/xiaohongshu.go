@@ -360,6 +360,9 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 		caption = title // desc 清完为空时用标题占位
 	}
 	canonical := "https://www.xiaohongshu.com/explore/" + n.NoteID
+	// /api/sns/web/v1/feed 是点开一条笔记时取详情的接口, 首页与搜索的推荐流走别的接口
+	// (homefeed、search), 不经过这里。所以报出即打开过, 图文与视频笔记都一样。
+	const played = true
 	other := map[string]string{}
 	if n.Location != "" {
 		other["location"] = n.Location
@@ -399,6 +402,7 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 			ShareCount:     n.ShareCount,
 			FavCount:       n.CollectedCount,
 			CommentCount:   n.CommentCount,
+			Played:         played,
 			OtherData:      other,
 		}
 		p.bridge.MarkMedia(noteSign)
@@ -431,6 +435,7 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 		ShareCount:     n.ShareCount,
 		FavCount:       n.CollectedCount,
 		CommentCount:   n.CommentCount,
+		Played:         played,
 		OtherData:      other,
 	}
 	if p.bridge.SaveContent != nil {

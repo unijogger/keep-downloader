@@ -28,6 +28,7 @@ type fakeHost struct {
 	progress []string
 	bodies   map[string][]byte // call_id/part → 正文
 	reads    []string
+	config   map[string]any // GetConfig 的回答, 没有的键回答 null
 }
 
 type FakeSendArgs struct {
@@ -59,6 +60,20 @@ func (h *fakeHost) ReadBody(a *FakeReadBodyArgs, r *FakeReadBodyReply) error {
 	defer h.mu.Unlock()
 	h.reads = append(h.reads, a.CallID+"/"+a.Part)
 	r.Data = h.bodies[a.CallID+"/"+a.Part]
+	return nil
+}
+
+type FakeKeyArgs struct {
+	Key string `json:"key"`
+}
+type FakeConfigReply struct {
+	Value any `json:"value"`
+}
+
+func (h *fakeHost) GetConfig(a *FakeKeyArgs, r *FakeConfigReply) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r.Value = h.config[a.Key]
 	return nil
 }
 
@@ -163,10 +178,15 @@ func TestDescribeAndMatchRealAdapters(t *testing.T) {
 		t.Fatalf("describe = %+v", d)
 	}
 	titles := map[string]string{}
+	// 自己下载条目的适配器 (实现了 sdk.Fetcher) 报 fetch: true, 宿主据此决定插件没运行时能否用通用下载器。
+	fetchers := map[string]bool{"wx_video": true, "youtube": true, "bilibili": true, "linkedin_profile": true}
 	for _, p := range d.Plugins {
 		titles[p.Name] = p.Title
 		if p.Category != "specific" {
 			t.Errorf("%s category %q", p.Name, p.Category)
+		}
+		if p.Fetch != fetchers[p.Name] {
+			t.Errorf("%s fetch = %v", p.Name, p.Fetch)
 		}
 	}
 	if titles["wx_video"] != "微信视频号" || titles["youtube"] != "YouTube" || titles["linkedin_profile"] != "LinkedIn 个人主页" {
@@ -342,5 +362,61 @@ func TestInsideDir(t *testing.T) {
 		if got := insideDir(p, dir); got != want {
 			t.Errorf("insideDir(%q) = %v, want %v", p, got, want)
 		}
+	}
+}
+
+// Describe 的 JSON 里每个适配器都带 fetch 字段。
+func TestDescribeFetchField(t *testing.T) {
+	plugin, _, _ := startPlugin(t, []sdk.Plugin{&testAdapter{}})
+	var raw json.RawMessage
+	if err := plugin.Call("Plugin.Describe", DescribeArgs{Protocol: 1}, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"fetch":true`) {
+		t.Errorf("describe = %s", raw)
+	}
+}
+
+// hostWith 连上一个只回答 GetConfig 的假宿主, 返回插件一侧的 host。
+func hostWith(t *testing.T, config map[string]any) *host {
+	t.Helper()
+	srv := rpc.NewServer()
+	if err := srv.RegisterName("Host", &fakeHost{config: config}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := net.Pipe()
+	go srv.ServeCodec(jsonrpc.NewServerCodec(a))
+	h := newHost()
+	c := rpc.NewClientWithCodec(jsonrpc.NewClientCodec(b))
+	t.Cleanup(func() { c.Close() })
+	h.attach(c)
+	return h
+}
+
+// 插件模式的下载设置经 Host.GetConfig 向宿主取; 宿主不认识的键回答 null, 按默认值处理。
+func TestHostEnv(t *testing.T) {
+	env := hostEnv(hostWith(t, map[string]any{
+		"upstream_proxy": "http://127.0.0.1:7890",
+		"download_proxy": true,
+		"ffmpeg_path":    "/opt/ffmpeg",
+		"quality":        2,
+		"user_agent":     "HostAgent/1",
+		"use_headers":    "Cookie,Referer",
+		"segments":       "6",
+	}), []string{"/tools"})
+	if env.UpstreamProxy() != "http://127.0.0.1:7890" || !env.DownloadProxy() || env.FFmpegPath() != "/opt/ffmpeg" {
+		t.Errorf("proxy and ffmpeg: %q %v %q", env.UpstreamProxy(), env.DownloadProxy(), env.FFmpegPath())
+	}
+	if env.Quality() != 2 || env.UserAgent() != "HostAgent/1" || env.UseHeaders() != "Cookie,Referer" || env.Segments() != 6 {
+		t.Errorf("download settings: %d %q %q %d", env.Quality(), env.UserAgent(), env.UseHeaders(), env.Segments())
+	}
+	if len(env.ToolDirs) != 1 || env.ToolDirs[0] != "/tools" {
+		t.Errorf("tool dirs: %v", env.ToolDirs)
+	}
+
+	// 宿主没给的键回答 null, 取零值, fetch 再按默认值处理。
+	unset := hostEnv(hostWith(t, map[string]any{"upstream_proxy": ""}), nil)
+	if unset.UpstreamProxy() != "" || unset.DownloadProxy() || unset.Quality() != 0 || unset.UserAgent() != "" || unset.UseHeaders() != "" || unset.Segments() != 0 {
+		t.Errorf("unset keys: %d %q %q %d", unset.Quality(), unset.UserAgent(), unset.UseHeaders(), unset.Segments())
 	}
 }

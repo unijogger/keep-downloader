@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -36,11 +35,16 @@ func (a *App) WindowHandler() http.Handler { return a.uiMux() }
 
 // uiHandler 处理经网络直接访问本程序的请求: 界面与它用到的接口, 开发时在浏览器里用。
 //
-// 只接受以 127.0.0.1 或 localhost 加本程序端口访问的请求, 挡住借域名解析把别的网站指向本机的
-// 攻击; 改动类的请求还必须带 X-Keep-Downloader 头, 浏览器不允许别的网站跨域带上它。
+// 只接受以 127.0.0.1、localhost 等本机地址加本程序端口访问的请求, 挡住借域名解析把别的网站
+// 指向本机的攻击; 改动类的请求还必须带 X-Keep-Downloader 头, 浏览器不允许别的网站跨域带上它。
+// 监听地址不是回环地址时, 只回应本机发来的请求 (见 listen.go)。
 func (a *App) uiHandler() http.Handler {
 	mux := a.uiMux()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.exposed && !fromThisMachine(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if !a.localHost(r.Host) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -54,6 +58,11 @@ func (a *App) uiHandler() http.Handler {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
+		}
+		// 截下的图片只给本机看: 经网络来的请求还必须来自回环地址。
+		if strings.HasSuffix(r.URL.Path, "/preview") && !loopbackAddr(r.RemoteAddr) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -126,7 +135,7 @@ func (a *App) uiMux() *http.ServeMux {
 					return
 				}
 				if cur := st.endpoint(); cur != "" && !sameEndpoint(cur, a.addr) {
-					if err := a.cfg.update(func(c *Config) { c.UpstreamProxy = "http://" + cur }); err != nil {
+					if err := a.cfg.update(func(c *Config) { c.UpstreamProxy, c.UpstreamEnabled = "http://"+cur, true }); err != nil {
 						writeError(w, http.StatusInternalServerError, err)
 						return
 					}
@@ -141,7 +150,12 @@ func (a *App) uiMux() *http.ServeMux {
 			} else {
 				a.captureSince = time.Time{}
 			}
+			a.autoSkip = nil // 用户自己开关过, 启动时没能自动开启的说明不再需要
 			a.mu.Unlock()
+			// 每次开启代理后再查一次微信的配置: 微信可能重新下发了配置, 上次也可能因文件被占用没改成。
+			if body.On {
+				go a.checkWeChat()
+			}
 		}
 		var other *OtherProxyError
 		switch {
@@ -161,6 +175,14 @@ func (a *App) uiMux() *http.ServeMux {
 		a.store.publish(event{Type: "state"})
 		writeJSON(w, a.stateView())
 	})
+	// 用户关掉侧栏里修改微信设置的说明。
+	mux.HandleFunc("POST /api/wechat-note/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		if !readJSON(w, r, &struct{}{}) {
+			return
+		}
+		a.dismissWeChatNote()
+		writeJSON(w, a.stateView())
+	})
 	mux.HandleFunc("POST /api/cert/install", func(w http.ResponseWriter, r *http.Request) {
 		note, err := a.installCert()
 		if err != nil {
@@ -174,7 +196,8 @@ func (a *App) uiMux() *http.ServeMux {
 		writeJSON(w, a.stateView())
 	})
 	mux.HandleFunc("POST /api/items/save", a.itemAction(func(id string) error { return a.startSave(id) }))
-	// save-many 按给出的先后保存多个条目; 已保存或正在保存的跳过。
+	// save-many 按给出的先后保存多个条目; 已保存或正在保存的跳过。返回开始了几条、跳过了几条,
+	// 界面据此给出提示。
 	mux.HandleFunc("POST /api/items/save-many", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			IDs []string `json:"ids"`
@@ -182,10 +205,14 @@ func (a *App) uiMux() *http.ServeMux {
 		if !readJSON(w, r, &body) {
 			return
 		}
-		started := 0
+		started, skipped := 0, 0
 		for _, id := range body.IDs {
 			e, ok := a.store.get(id)
-			if !ok || e.State == "saved" || e.State == "saving" {
+			if !ok {
+				continue
+			}
+			if e.State == "saved" || e.State == "saving" {
+				skipped++
 				continue
 			}
 			if err := a.startSave(id); err != nil {
@@ -194,7 +221,7 @@ func (a *App) uiMux() *http.ServeMux {
 			}
 			started++
 		}
-		writeJSON(w, map[string]int{"started": started})
+		writeJSON(w, map[string]int{"started": started, "skipped": skipped})
 	})
 	mux.HandleFunc("GET /api/library", func(w http.ResponseWriter, r *http.Request) {
 		dir := a.cfg.get().SaveDir
@@ -281,6 +308,55 @@ func (a *App) uiMux() *http.ServeMux {
 		a.store.clear()
 		writeJSON(w, map[string]bool{"ok": true})
 	})
+
+	// ---- 「可下载」列表上方的两个开关, 与资源捕获截下的图片 ----
+
+	// 资源捕获只存在内存里, 重启后复位。
+	mux.HandleFunc("POST /api/resource-capture", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			On bool `json:"on"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		a.resourceCapture.Store(body.On)
+		a.store.publish(event{Type: "state"})
+		writeJSON(w, a.stateView())
+	})
+	// 网页宽松存在设置里 (relax_webpage)。
+	mux.HandleFunc("POST /api/relax-webpage", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			On bool `json:"on"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		if err := a.cfg.update(func(c *Config) { c.RelaxWebpage = body.On }); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		a.store.publish(event{Type: "state"})
+		writeJSON(w, a.stateView())
+	})
+	// 截下的图片, 列表用作缩略图与放大预览。图片来自任意网站, 即使被当作页面打开也不运行其中的脚本。
+	mux.HandleFunc("GET /api/items/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		data, ok := a.store.preview(id)
+		e, found := a.store.get(id)
+		ct := ""
+		if ok && found {
+			ct = previewType(data, e.Media.ContentType)
+		}
+		if ct == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		_, _ = w.Write(data)
+	})
 	mux.HandleFunc("POST /api/folder/open", func(w http.ResponseWriter, r *http.Request) {
 		if !readJSON(w, r, &struct{}{}) {
 			return
@@ -296,50 +372,7 @@ func (a *App) uiMux() *http.ServeMux {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	})
-	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			SaveDir       string `json:"save_dir"`
-			UpstreamProxy string `json:"upstream_proxy"`
-			DownloadProxy bool   `json:"download_proxy"`
-			Quality       int    `json:"quality"`
-			Lang          string `json:"lang"` // zh、en, 空表示跟随系统
-		}
-		if !readJSON(w, r, &body) {
-			return
-		}
-		dir := strings.TrimSpace(body.SaveDir)
-		if dir == "" || !filepath.IsAbs(dir) {
-			writeError(w, http.StatusBadRequest, errors.New(lang.T("下载位置要写完整路径", "Enter the full path of the download location")))
-			return
-		}
-		up := strings.TrimSpace(body.UpstreamProxy)
-		if up != "" && !strings.Contains(up, "://") {
-			up = "http://" + up
-		}
-		if up != "" && parseProxy(up) == nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf(lang.T("上游代理地址无法识别: %s", "Can't read the upstream proxy address: %s"), body.UpstreamProxy))
-			return
-		}
-		if u := parseProxy(up); u != nil && sameEndpoint(u.Host, a.addr) {
-			writeError(w, http.StatusBadRequest, errors.New(lang.T("上游代理不能是本程序自己", "The upstream proxy can't be this program itself")))
-			return
-		}
-		if body.Quality < 0 || body.Quality > 4 {
-			body.Quality = 0
-		}
-		if body.Lang != lang.Chinese && body.Lang != lang.English {
-			body.Lang = ""
-		}
-		err := a.cfg.update(func(c *Config) {
-			c.SaveDir, c.UpstreamProxy, c.DownloadProxy, c.Quality, c.Lang = dir, up, body.DownloadProxy, body.Quality, body.Lang
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		lang.Set(a.lang())
-		writeJSON(w, a.stateView())
-	})
+	mux.HandleFunc("POST /api/settings", a.serveSettings)
 	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		if !readJSON(w, r, &struct{}{}) {
 			return
@@ -354,9 +387,19 @@ func (a *App) uiMux() *http.ServeMux {
 	return mux
 }
 
+// localHost 判断 Host 头是不是本机加本程序端口: localhost、回环地址或本程序的本机地址。
+// 除 localhost 外都是 IP 地址, 借域名解析把别的网站指向本机时带不上这样的 Host。
 func (a *App) localHost(host string) bool {
-	_, port, _ := net.SplitHostPort(a.addr)
-	return host == "127.0.0.1:"+port || host == "localhost:"+port
+	h, port, err := net.SplitHostPort(host)
+	if err != nil || port != a.port() {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	own, _, _ := net.SplitHostPort(a.addr)
+	return ip != nil && (ip.IsLoopback() || ip.Equal(net.ParseIP(own)))
 }
 
 func (a *App) localOrigin(origin string) bool {
@@ -383,10 +426,20 @@ type stateView struct {
 	DataDir      string        `json:"data_dir"`
 	Settings     Config        `json:"settings"`
 	Adapters     []adapterView `json:"adapters"`
-	Update       *struct {
+	// Listen 是正在监听的地址; 设置里的监听地址或端口改了时, RestartNeeded 为真, 重启后生效。
+	Listen        string    `json:"listen"`
+	RestartNeeded bool      `json:"restart_needed"`
+	AutoSkip      *autoSkip `json:"auto_skip,omitempty"` // 启动时没有自动开启代理的原因
+	// WeChatNote 是改了微信的 LiteApp 配置、或没改成时侧栏的说明, 与代理开没开无关。
+	WeChatNote *wechatNote `json:"wechat_note,omitempty"`
+	// DefaultMITMRules 是解密规则的默认值, 界面的「恢复默认」用它。
+	DefaultMITMRules string `json:"default_mitm_rules"`
+	Update           *struct {
 		Version string `json:"version"`
 		Page    string `json:"page"`
 	} `json:"update,omitempty"`
+	// ResourceCapture 是「资源捕获」开着; 它不在设置里, 重启后复位。
+	ResourceCapture bool `json:"resource_capture"`
 }
 
 func (a *App) stateView() stateView {
@@ -401,10 +454,14 @@ func (a *App) stateView() stateView {
 		DataDir:   a.dataDir,
 		Settings:  cfg,
 		ChooseDir: a.chooseDir != nil,
+
+		Listen:           a.listen,
+		RestartNeeded:    cfg.listenAddr() != a.listen,
+		DefaultMITMRules: defaultMITMRules,
 	}
 	for _, p := range a.adapters {
-		if p.Name() == webpageName {
-			continue // 通用网页不是专用插件
+		if p.Category() == sdk.CategoryGeneric {
+			continue // 通用网页与其它资源不是专用插件
 		}
 		title := p.Name()
 		if t, ok := p.(sdk.Titled); ok {
@@ -412,8 +469,13 @@ func (a *App) stateView() stateView {
 		}
 		v.Adapters = append(v.Adapters, adapterView{Name: p.Name(), Title: title})
 	}
+	v.ResourceCapture = a.resourceCapture.Load()
 	a.mu.Lock()
 	v.Trusted = a.trusted
+	if !v.Capturing {
+		v.AutoSkip = a.autoSkip
+	}
+	v.WeChatNote = a.wechatNote
 	if v.Capturing && !a.captureSince.IsZero() {
 		v.CaptureSince = a.captureSince.UnixMilli()
 	}

@@ -39,6 +39,11 @@
         <span class="timecode num" id="timecode" title="代理已开启的时间" data-i18n-title="proxyOnFor" hidden>00:00:00</span>
       </div>
       <button class="btn primary block" id="proxyBtn" type="button"></button>
+      <p class="deck-note" id="deckNote" role="status" hidden></p>
+      <div class="deck-note wechat-note" id="wechatNote" role="status" hidden>
+        <span id="wechatNoteText"></span>
+        <button class="btn ghost icon-only" id="wechatNoteClose" type="button" data-icon="close" title="关闭" aria-label="关闭" data-i18n-title="dismiss" data-i18n-aria="dismiss"></button>
+      </div>
     </section>
 
     <nav class="nav" aria-label="列表" data-i18n-aria="lists">
@@ -112,17 +117,35 @@
 
     <section class="panel" id="foundPanel">
       <div class="panel-head" id="foundHead">
-        <input class="pick" id="pickAll" type="checkbox" aria-label="选择全部可以下载的条目" data-i18n-aria="selectAll">
-        <div class="seg" role="tablist" aria-label="显示范围" data-i18n-aria="scope">
+        <input class="pick if-items" id="pickAll" type="checkbox" aria-label="选择全部可以下载的条目" data-i18n-aria="selectAll">
+        <div class="seg if-items" role="tablist" aria-label="显示范围" data-i18n-aria="scope">
           <button type="button" role="tab" data-scope="seen" aria-selected="true" title="只列出你播放或打开过的内容" data-i18n="scopeSeen" data-i18n-title="scopeSeenTitle">看过的</button>
+          <button type="button" role="tab" data-scope="unseen" aria-selected="false" title="只列出页面预加载、你还没有播放或打开的内容" data-i18n="scopeUnseen" data-i18n-title="scopeUnseenTitle">没看过</button>
           <button type="button" role="tab" data-scope="all" aria-selected="false" title="还包括页面预加载的内容" data-i18n="scopeAll" data-i18n-title="scopeAllTitle">全部</button>
         </div>
-        <span class="pick-actions" id="pickActions" hidden>
+        <span class="pick-actions if-items" id="pickActions" hidden>
           <span class="pick-count num" id="pickCount"></span>
           <button class="btn primary small" id="downloadSelected" type="button"></button>
           <button class="btn ghost small" id="clearPick" type="button" data-i18n="clearSelection">取消选择</button>
         </span>
-        <button class="btn ghost small" id="clearBtn" type="button" data-i18n="clearList">清空列表</button>
+        <span class="head-tools">
+          <label class="list-switch" title="临时列出网页里的图片、视频、音频和文档，重启程序后自动关闭" data-i18n-title="resourceCaptureTitle">
+            <span class="switch"><input type="checkbox" role="switch" id="resourceCapture"><span></span></span>
+            <span data-i18n="resourceCapture">资源捕获</span>
+          </label>
+          <label class="list-switch" title="2 KB 以上的网页都提取正文，不只是看起来像文章的" data-i18n-title="relaxWebpageTitle">
+            <span class="switch"><input type="checkbox" role="switch" id="relaxWebpage"><span></span></span>
+            <span data-i18n="relaxWebpage">网页宽松</span>
+          </label>
+          <select class="small if-items" id="foundSort" aria-label="排序" data-i18n-aria="sortBy">
+            <option value="time" data-i18n="sortTime">按时间</option>
+            <option value="name" data-i18n="sortName">按名称</option>
+            <option value="size" data-i18n="sortSize">按大小</option>
+            <option value="kind" data-i18n="sortKind">按类型</option>
+            <option value="source" data-i18n="sortSource">按来源</option>
+          </select>
+          <button class="btn ghost small if-items" id="clearBtn" type="button" data-i18n="clearList">清空列表</button>
+        </span>
       </div>
       <ol class="list" id="list" hidden></ol>
       <div class="empty" id="foundEmpty" hidden></div>
@@ -159,6 +182,15 @@
               </select>
             </div>
           </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="autoCapture" data-i18n="autoCapture">启动时开启代理</label>
+              <div class="setting-hint" data-i18n="autoCaptureHint">根证书还没被信任、或系统代理正由别的程序使用时不开启，侧栏会说明原因。</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch"><input type="checkbox" role="switch" id="autoCapture"><span></span></label>
+            </div>
+          </div>
         </div>
 
         <h2 class="group-title" data-i18n="groupDownloads">下载</h2>
@@ -191,6 +223,64 @@
               </select>
             </div>
           </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="filenameLen" data-i18n="filenameLen">文件名长度</label>
+              <div class="setting-hint" data-i18n="filenameLenHint">文件名取标题的前几个字，不含扩展名。</div>
+            </div>
+            <div class="setting-control">
+              <input id="filenameLen" type="number" min="1" max="200" step="1" inputmode="numeric">
+            </div>
+            <p class="setting-error" id="filenameLenErr" role="alert"></p>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="filenameTime" data-i18n="filenameTime">文件名加上下载时间</label>
+              <div class="setting-hint" data-i18n="filenameTimeHint">在名字后面加上 _年月日时分秒，如 _20260601093000。</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch"><input type="checkbox" role="switch" id="filenameTime"><span></span></label>
+            </div>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="transcodeHevc" data-i18n="transcodeHevc">HEVC 转为 H.264</label>
+              <div class="setting-hint" data-i18n="transcodeHevcHint">下载的视频不是 H.264、VP8 或 VP9 编码时，用 ffmpeg 转成 H.264，更多播放器能直接播放。转码期间显示「转码中」，可能要几分钟。</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch"><input type="checkbox" role="switch" id="transcodeHevc"><span></span></label>
+            </div>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="segments" data-i18n="segments">分段数</label>
+              <div class="setting-hint" data-i18n="segmentsHint">网站支持时，一个文件分成几段同时下载。</div>
+            </div>
+            <div class="setting-control">
+              <input id="segments" type="number" min="1" max="16" step="1" inputmode="numeric">
+            </div>
+            <p class="setting-error" id="segmentsErr" role="alert"></p>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="userAgent" data-i18n="userAgent">浏览器标识</label>
+              <div class="setting-hint" data-i18n="userAgentHint">下载请求里没有记录到 User-Agent 时用它。留空用内置的。</div>
+            </div>
+            <div class="setting-control">
+              <input id="userAgent" type="text" placeholder="Mozilla/5.0 …" spellcheck="false" autocomplete="off">
+            </div>
+            <p class="setting-error" id="userAgentErr" role="alert"></p>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="useHeaders" data-i18n="useHeaders">请求头</label>
+              <div class="setting-hint" data-i18n="useHeadersHint">下载时重放播放时记录下来的请求头。留空或填 default 表示全部；也可以填用逗号分隔的名单，如 User-Agent,Referer,Cookie，只发名单里的。</div>
+            </div>
+            <div class="setting-control">
+              <input id="useHeaders" type="text" placeholder="default" spellcheck="false" autocomplete="off">
+            </div>
+            <p class="setting-error" id="useHeadersErr" role="alert"></p>
+          </div>
         </div>
 
         <h2 class="group-title" data-i18n="groupNetwork">网络</h2>
@@ -202,6 +292,7 @@
             </div>
             <div class="setting-control">
               <input id="upstream" type="text" placeholder="例如 127.0.0.1:7890" data-i18n-placeholder="upstreamPlaceholder" spellcheck="false" autocomplete="off">
+              <label class="check"><input type="checkbox" id="upstreamOn"><span data-i18n="enable">启用</span></label>
             </div>
             <p class="setting-error" id="upstreamErr" role="alert"></p>
           </div>
@@ -212,6 +303,42 @@
             <div class="setting-control">
               <label class="switch"><input type="checkbox" role="switch" id="downloadProxy"><span></span></label>
             </div>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="listenHost" data-i18n="listenHost">监听地址</label>
+              <div class="setting-hint" data-i18n="listenHostHint">默认 127.0.0.1，只有这台电脑能连上。改成 0.0.0.0 后局域网里的设备也能把本程序当代理用；界面仍只对这台电脑开放。重启程序后生效。</div>
+            </div>
+            <div class="setting-control">
+              <input id="listenHost" type="text" placeholder="127.0.0.1" spellcheck="false" autocomplete="off">
+            </div>
+            <p class="setting-error" id="listenHostErr" role="alert"></p>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="listenPort" data-i18n="listenPort">端口</label>
+              <div class="setting-hint" data-i18n="listenPortHint">重启程序后生效。</div>
+            </div>
+            <div class="setting-control">
+              <input id="listenPort" type="number" min="1" max="65535" step="1" inputmode="numeric">
+            </div>
+            <p class="setting-error" id="listenPortErr" role="alert"></p>
+          </div>
+          <p class="setting-note" id="restartNote" hidden></p>
+        </div>
+
+        <h2 class="group-title" data-i18n="groupMitm">解密 HTTPS</h2>
+        <div class="group">
+          <div class="setting stacked">
+            <div class="setting-text">
+              <label class="setting-label" for="mitmRules" data-i18n="mitmRules">解密规则</label>
+              <div class="setting-hint" data-i18n="mitmRulesHint">决定 443 端口上哪些网站在本机解密，改动在离开文本框时保存并立即生效。每行一条：* 表示全部，example.com 只匹配它自己，*.example.com 匹配它和所有子域，前面加 ! 表示不解密，# 开头是注释；后面的行覆盖前面的。不解密的网站，插件和网页正文都读不到。</div>
+            </div>
+            <textarea id="mitmRules" rows="6" spellcheck="false" autocomplete="off"></textarea>
+            <div class="setting-control">
+              <button class="btn ghost" id="mitmReset" type="button" data-i18n="restoreDefault">恢复默认</button>
+            </div>
+            <p class="setting-error" id="mitmRulesErr" role="alert"></p>
           </div>
         </div>
 
@@ -274,6 +401,10 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
+<!-- 资源捕获截下的图片放大预览: 点一下或按 Esc 关闭。 -->
+<dialog class="lightbox" id="lightbox" aria-label="图片预览" data-i18n-aria="imagePreview">
+  <img id="lightboxImg" alt="">
+</dialog>
 <dialog class="confirm" id="confirm" aria-labelledby="confirmTitle">
   <h2 id="confirmTitle"></h2>
   <p id="confirmText"></p>

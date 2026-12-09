@@ -52,19 +52,31 @@
 1. 确认系统代理指向本程序、视频号适配器已启用，然后实际播放一条视频。
 2. 看微信是否请求了旧的页面和脚本，再依次看 `hook_installed.txt`、`last_objectdesc.json`、`newResources`。只有 `videoPlayed`、没有旧页面请求，就是本节的情况。
 3. 对照这次测试的时间看 `diag/` 里各文件的修改时间。用命令行下载公开页面时正则能匹配，不说明客户端加载并执行了这段脚本；正则匹配发生在改写阶段，`hook_installed.txt` 才是脚本执行的证据。
-4. 检查当前账号的 `engineConfig.json` 和本地的 `pages/lite/feed.js` 等资源。路径、账号目录和资源版本号都会变，不要拿别的账号或旧版本的配置下结论。
+4. 看日志里 `【wx_video/liteapp】` 开头的记录：配置改过了但微信还没重启，还是文件因内容不合预期没有动、或者没改成。再检查当前账号的 `engineConfig.json` 和本地的 `pages/lite/feed.js` 等资源。路径、账号目录和资源版本号都会变，不要拿别的账号或旧版本的配置下结论。
 
-**兼容处理。** 配置文件位于：
+**自动修改。** 配置文件在每个账号目录下的同一个位置，存放各账号的 `users` 目录因系统而异：
 
 ```text
-%APPDATA%\Tencent\xwechat\radium\users\<账号目录>\xworker\liteapp\local\packages\<资源包>\engineConfig\<资源版本>\dist\engineConfig.json
+Windows：%APPDATA%\Tencent\xwechat\radium\users\<账号目录>\xworker\liteapp\local\packages\<资源包>\engineConfig\<资源版本>\dist\engineConfig.json
+macOS：~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users/<账号目录>/xworker/liteapp/local/packages/<资源包>/engineConfig/<资源版本>/dist/engineConfig.json
 ```
 
-`<资源包>` 是 `packages` 下包含 `engineConfig` 的那个目录。
+`<资源包>` 是 `packages` 下包含 `engineConfig` 的那个目录。程序在 Windows 与 macOS 上检查 `users` 下每个账号、每个资源版本的这份文件，把 `featureSwitch.handleFinder` 从 `true` 改成 `false`，其余配置不动，包括独立的 `handleFinderLive`。代码在 [internal/wxlite](../internal/wxlite)。Linux 上不检查。
 
-先备份，再把 `featureSwitch.handleFinder` 从 `true` 改成 `false`，其余配置不动，包括独立的 `handleFinderLive`。重启微信，保持本程序运行，重新进入视频号，确认页面请求、`hook_installed.txt`、元数据和条目都恢复。回退时恢复备份并重启微信。
+- **何时检查。** 独立程序在代理开始监听后检查一次，之后每次开启代理时再查一次；插件在与宿主握手完成后检查一次。都在后台进行，不耽误启动和握手。
+- **改什么。** 只在原文里把 `"handleFinder": true` 这一处的 `true` 换成 `false`，其余字节不动；带 UTF-8 BOM 的文件去掉 BOM 再解析，写回时保留。下面几种情况都不改，只记日志：JSON 解析失败；没有 `featureSwitch`；`handleFinder` 缺失或不是布尔值；原文里这种写法不是恰好一处；改完重新解析，与原内容的差别不只这一个值。已经是 `false` 的是正常情况，不改也不备份。
+- **怎么写。** 先确认原文件能写，再写同一目录下的临时文件、改名替换原文件，保留原文件的权限。文件只读或被占用时报告失败，原文件保持原样，不留下临时文件。
+- **macOS。** 在 macOS 12 上的微信 4.2.1 里核实过：登录后上面的 macOS 路径下有这份文件（例如资源包 `ilinkres_uzhblidb`、资源版本 `18`），`handleFinder` 与 `handleFinderLive` 都是 `true`，文件属于当前用户，没有 BOM，`users` 以下的结构与 Windows 相同。Mac 微信运行在沙盒里，这些文件在它的容器目录中。**在 Mac 上把 `handleFinder` 改为 `false` 后，视频号是否回到经过代理的网页通路，尚未实测**；本节前面的现象与对照都来自 Windows 微信。
+- **macOS 的授权窗口。** macOS 14 及更新的系统上，程序第一次写入其它程序的数据目录时，系统可能弹出「访问其他 App 的数据」的授权窗口。用户不允许时访问被拒绝，按没改成处理：独立程序在侧栏说明原因，插件只记日志。被系统拒绝的访问一般报 `operation not permitted`（EPERM），这时侧栏的原因写作「系统不允许访问，可能是没有允许本程序访问其他 App 的数据」；普通的权限不足仍写作「没有访问权限，或文件正被占用」。`users` 目录本身没有权限读时，同样按没改成处理，不当作没有找到配置文件。
+- **备份。** 改之前把原文件复制到数据目录的 `wechat-backup/` 下，按它在 `users` 下的相对路径存放。同一文件已有备份时不覆盖，留下最早的原件。备份不成就不改。插件的数据目录是宿主给的 `PROXY_PLUGIN_DATA_DIR`。
+- **改后要重启微信。** 微信启动时读取这份配置，改了文件要重启微信才生效。独立程序在侧栏的代理开关下面提示「已修改微信设置，重启微信后视频号才能捕获」，这行留到用户关掉或程序退出；没改成时说明原因，请用户退出微信后重新开启代理，之后改成了就换成重启的提示。插件没有给宿主界面发提示的通道，结果只记日志，经标准错误进宿主的日志。
+- **日志。** 前缀 `【wx_video/liteapp】`。找到配置文件或有没改成的时先记一行概况：检查了几个、改了几个、几个没改成、几个因内容不合预期没有动；再逐个记下文件路径、备份位置或原因。一个配置文件都没有、`users` 目录也读得出来时不记。
+- **微信重新下发配置。** 微信更新或重新下发配置后，可能把这个值写回 `true`，也可能多出新的资源版本目录。下次检查时会再改，改后同样要重启微信。
+- **回退。** 退出微信，把 `wechat-backup/` 下对应的文件复制回原来的位置，再启动微信。程序没有关掉这项检查的设置，下次启动或开启代理时仍会把它改成 `false`。
 
-**这个办法依赖微信仍然保留旧的网页通路。** 插件不会自动修改这个开关，也没有适配 LiteApp。微信更新或重新下发配置后要重新确认。如果微信彻底移除旧通路：
+改完重启微信后，保持本程序运行，重新进入视频号，确认页面请求、`hook_installed.txt`、元数据和条目都恢复。
+
+**这个办法依赖微信仍然保留旧的网页通路。** 程序只是让视频号回到经过代理的网页，没有适配 LiteApp 本地渲染。如果微信彻底移除旧通路：
 
 - 先分清是页面和脚本不再加载，还是视频流也不再经过代理，两者不是同一层的问题。
 - 插件只能处理经过代理的响应，本地资源包不经过代理。更新域名、脚本文件名或 `get media()` 的正则都不能让注入恢复执行；把视频流直接当作普通视频报出，也补不回元数据和解密参数。
@@ -79,7 +91,7 @@ YouTube 的视频流不能直接重放下载，一律交给 yt-dlp。
 - **为什么不能重放。** 网页端现在使用 SABR 流，用 POST 和 UMP 协议传输，直接 GET 只能拿回几十字节；渐进式的 `itag 18` 地址对网页端返回 403；视频和音频是分开的两条轨道，需要 ffmpeg 合并。yt-dlp 处理了这些细节。发布文件附带的 yt-dlp 只是起点：第一次用到时复制进数据目录，之后每天检查一次更新，见 [design.md](design.md) 第 1 节。
 - **只报已播放的视频。** 视频流 `*.googlevideo.com/videoplayback` 经过代理时，用地址里的 `id` 参数匹配已缓存的播放器元数据，再报出条目。用户真正播放过的视频才会出现。
 - **登录状态。** 数据中心或代理出口的 IP 会触发 YouTube 的人机验证，yt-dlp 必须带登录后的 cookie。浏览器的 cookie 已加密，yt-dlp 读不出来，所以适配器从发往 `youtube.com` 的请求头里取 cookie，写成数据目录下的 `youtube_cookies.txt`。请求头里有 `__Secure-3PSID`、`LOGIN_INFO` 或 `SAPISID` 才算登录状态。**cookie 只写本地文件，不进条目，也不交给宿主。** 前提是用户在经过本程序代理的浏览器里登录过 YouTube。
-- **网络。** `googlevideo.com`、`ytimg.com`、`ggpht.com` 在国内会被 DNS 污染，所以 YouTube 下载总是走宿主配置的上游代理，与浏览器播放走同一条路，不受 `download_proxy` 设置影响。
+- **网络。** `googlevideo.com`、`ytimg.com`、`ggpht.com` 在国内会被 DNS 污染，所以 YouTube 下载总是走宿主配置的上游代理，与浏览器播放走同一条路，不受 `download_proxy` 设置影响。封面、头像等由通用下载器下载的文件也一样：`fetch.ProxyFor` 对 `googlevideo.com`、`ytimg.com`、`ggpht.com`、`youtube.com`、`googleusercontent.com` 及其子域总是用上游代理。用户在设置里关掉上游代理后，外壳交给 `fetch` 的地址为空，这些下载都会直连；YouTube 下载失败、日志里是连接超时或 DNS 错误时，先看上游代理是不是关掉了。
 - **JS 运行时。** yt-dlp 解 n 签名要用 deno。发布文件附带 deno，程序用 `--js-runtimes` 把它交给 yt-dlp；数据目录的 `bin/` 下另放一个 deno 时优先用那个。缺少 deno 时常见的报错是 `No video formats found`，从源代码运行时要自己装 deno。
 
 **元数据来源。** YouTube 网页是单页应用，三处元数据来源覆盖的范围不同：
@@ -98,7 +110,7 @@ YouTube 的视频流不能直接重放下载，一律交给 yt-dlp。
 
 发布文件附带的 yt-dlp、ffmpeg、deno 由 [third_party/tools.lock](../third_party/tools.lock) 固定版本，每行写明一个文件的下载地址与 SHA-256。打包时 `scripts/tools.sh` 逐个下载并核对，不符就停下。版本不会自动跟进上游，需要维护者定期更换。
 
-**什么时候换。** yt-dlp 在用户那里会自我更新，附带的版本只影响第一次使用和断网的情况，每次发版前换成最新版即可。ffmpeg 只用来合并音视频，没有问题不必追新版。deno 在 yt-dlp 提高版本要求时再换，yt-dlp 的更新说明会写明。
+**什么时候换。** yt-dlp 在用户那里会自我更新，附带的版本只影响第一次使用和断网的情况，每次发版前换成最新版即可。ffmpeg 只用来合并音视频，以及在用户打开「HEVC 转为 H.264」时转码，没有问题不必追新版。deno 在 yt-dlp 提高版本要求时再换，yt-dlp 的更新说明会写明。
 
 **更换步骤：**
 

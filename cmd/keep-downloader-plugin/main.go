@@ -15,6 +15,7 @@ import (
 	"github.com/unijogger/keep-downloader/internal/pluginrpc"
 	"github.com/unijogger/keep-downloader/internal/sdk"
 	"github.com/unijogger/keep-downloader/internal/update"
+	"github.com/unijogger/keep-downloader/internal/wxlite"
 )
 
 // version 由打包脚本用 -ldflags 写入; plugin.json 里有版本时以它为准。
@@ -35,7 +36,8 @@ func main() {
 		version = v
 	}
 
-	// 插件包自己负责更新: 发布页有新版本时替换安装目录里的文件, 宿主随后换用新版本。
+	// 插件包自己准备更新: 发布页有新版本时在数据目录的 update/next/ 里准备好, 宿主下次启动插件包时
+	// 换上。安装目录不改, 本进程照常运行当前版本。
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go update.RunPluginUpdater(ctx, home, version, log.Printf)
@@ -45,11 +47,28 @@ func main() {
 		Version:  version,
 		Stdout:   os.Stdout,
 		ToolDirs: toolDirs(home),
+		OnReady:  checkWeChat,
 	}, adapters.All())
 	if err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
+}
+
+// checkWeChat 检查并在需要时修改 Windows 与 macOS 微信的 LiteApp 配置, 让视频号的页面和脚本回到
+// 代理上 (见 docs/maintenance.md 第 2.2 节)。插件没有给宿主界面发提示的通道, 结果只记日志, 经标准
+// 错误进宿主的日志。Linux 上什么都不做。
+func checkWeChat() {
+	users := wxlite.UsersDir()
+	if users == "" {
+		return
+	}
+	dir, err := sdk.DataDir()
+	if err != nil {
+		log.Printf("【wx_video/liteapp】 no data dir to back up WeChat settings, not checked: %v", err)
+		return
+	}
+	wxlite.Fix(users, filepath.Join(dir, wxlite.BackupDir)).Log(log.Printf)
 }
 
 // toolDirs 返回插件包附带的 yt-dlp、ffmpeg、deno 可能在的目录: 安装目录里本系统的 bin 目录,

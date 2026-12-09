@@ -1,8 +1,7 @@
-// Package update 查询本项目发布页上的最新版本, 并让插件包把自己替换成新版本。
+// Package update 查询本项目发布页上的最新版本, 并为插件包准备好新版本。
 //
-// 按插件协议 (docs/plugin-protocol.md §6), 插件运行时可以改写自己的安装目录: 先写可执行文件
-// 等其它文件, 最后写 plugin.json。宿主看到 plugin.json 里的版本变了, 就停掉旧进程, 从安装目录
-// 启动新版本。
+// 按插件协议 (docs/plugin-protocol.md 第 6 节), 插件不改自己的安装目录, 而是在数据目录的
+// update/next/ 里准备好一份完整的新安装目录; 宿主下次启动插件包前用它换掉安装目录。
 package update
 
 import (
@@ -14,8 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
@@ -139,11 +138,26 @@ type manifest struct {
 	Tools string `json:"tools"`
 }
 
-// UpdatePlugin 在发布页有新版本时更新安装目录 home, 返回新版本号; 已是最新时返回空串。
+// 新版本准备在数据目录的 update/next/ 里: 一份完整的插件包安装目录, 含 plugin.json。
+// 准备时先用 update/ 下的临时目录 next.tmp-*, 下载的文件也临时放在 update/ 下。
+const (
+	updateDirName   = "update"
+	nextDirName     = "next"
+	nextTmpPrefix   = nextDirName + ".tmp-"
+	downloadPattern = "download-*"
+)
+
+// PrepareNext 在发布页有比 current 新的版本时, 在数据目录 dataDir 的 update/next/ 里准备好新版本的
+// 完整安装目录, 返回新版本号; 没有更新的版本, 或 next/ 已是发布页上的版本时返回空串。安装目录 home
+// 不改, 宿主下次启动插件包前用 next/ 换掉它。
 //
-// 附带的工具很少随插件一起变, 所以先下载约 4 MB 的更新文件: 它的工具标识与已安装的相同, 就只装它;
-// 不同, 或者安装目录里的工具不全, 再下载一百多 MB 的完整插件包。两种文件都核对发布页的 SHA-256。
-func UpdatePlugin(ctx context.Context, client *http.Client, home, current string) (string, error) {
+// 附带的工具很少随插件一起变, 所以先下载约 4 MB 的更新文件: 它的工具标识与已安装的相同, 就把 home
+// 完整复制一份, 再把更新文件装进副本; 不同, 或者安装目录里的工具不全, 再下载一百多 MB 的完整插件包,
+// 装进空目录。两种文件都核对发布页的 SHA-256。
+//
+// 新目录先在临时目录里准备, 核对过 plugin.json 后删掉旧的 next/, 再把临时目录改名为 next/, 宿主
+// 看到的 next/ 因此总是完整的。中途失败时删掉临时目录, 原有的 next/ 不动。
+func PrepareNext(ctx context.Context, client *http.Client, home, dataDir, current string) (string, error) {
 	rel, err := Latest(ctx, client)
 	if err != nil {
 		return "", err
@@ -151,13 +165,45 @@ func UpdatePlugin(ctx context.Context, client *http.Client, home, current string
 	if !Newer(rel.Version, current) {
 		return "", nil
 	}
+	root := filepath.Join(dataDir, updateDirName)
+	next := filepath.Join(root, nextDirName)
+	if m, err := readManifest(next); err == nil && m.ID == pluginID && m.Version == rel.Version {
+		return "", nil
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	removeLeftovers(root)
+	tmp, err := os.MkdirTemp(root, nextTmpPrefix+"*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp) // 改名为 next/ 之后, 这里已经没有东西
+	// MkdirTemp 建出的目录只有自己能进, 改成与其它目录一样的 0755。
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return "", err
+	}
+	if err := buildNext(ctx, client, rel, home, root, tmp); err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(next); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, next); err != nil {
+		return "", err
+	}
+	return rel.Version, nil
+}
+
+// buildNext 在空目录 dir 里装出版本 rel 的完整安装目录, 下载的文件临时放在 root 下, 用完删掉。
+func buildNext(ctx context.Context, client *http.Client, rel *Release, home, root, dir string) error {
 	sumsURL := rel.Assets[sumsName]
 	if sumsURL == "" {
-		return "", fmt.Errorf("版本 %s 的发布页缺少 %s", rel.Version, sumsName)
+		return fmt.Errorf("版本 %s 的发布页缺少 %s", rel.Version, sumsName)
 	}
 	sums, err := fetch.HTTPGet(ctx, client, sumsURL)
 	if err != nil {
-		return "", err
+		return err
 	}
 	download := func(name string) (string, error) {
 		u := rel.Assets[name]
@@ -168,48 +214,136 @@ func UpdatePlugin(ctx context.Context, client *http.Client, home, current string
 		if want == "" {
 			return "", fmt.Errorf("%s 里没有 %s", sumsName, name)
 		}
-		return downloadVerified(ctx, client, u, name, want)
+		return downloadVerified(ctx, client, u, name, want, root)
 	}
 
 	updateName := UpdatePackageName(rel.Version, runtime.GOOS, runtime.GOARCH)
 	if have := installedTools(home); have != "" && rel.Assets[updateName] != "" {
 		pkg, err := download(updateName)
 		if err != nil {
-			return "", err
+			return err
 		}
 		defer os.Remove(pkg)
 		m, err := packageManifest(pkg)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if m.Tools == have {
-			if err := installPackage(pkg, home, rel.Version); err != nil {
-				return "", err
+			if err := copyTree(home, dir); err != nil {
+				return err
 			}
-			return rel.Version, nil
+			if err := installPackage(pkg, dir, rel.Version); err != nil {
+				return err
+			}
+			return checkManifest(dir, rel.Version)
 		}
 	}
 
 	pkg, err := download(PluginPackageName(rel.Version, runtime.GOOS, runtime.GOARCH))
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.Remove(pkg)
-	if err := installPackage(pkg, home, rel.Version); err != nil {
-		return "", err
+	if err := installPackage(pkg, dir, rel.Version); err != nil {
+		return err
 	}
-	return rel.Version, nil
+	return checkManifest(dir, rel.Version)
+}
+
+// removeLeftovers 删掉 root 下以前没做完留下的临时目录与下载的文件, 比如准备到一半时插件进程被宿主
+// 停掉了。同一个数据目录同时只有一个插件进程在用, 所以它们都不会是正在用的。
+func removeLeftovers(root string) {
+	for _, pattern := range []string{nextTmpPrefix + "*", downloadPattern} {
+		matches, _ := filepath.Glob(filepath.Join(root, pattern))
+		for _, p := range matches {
+			_ = os.RemoveAll(p)
+		}
+	}
+}
+
+// readManifest 读出目录 dir 里的 plugin.json。
+func readManifest(dir string) (manifest, error) {
+	var m manifest
+	b, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return m, fmt.Errorf("%s: %w", filepath.Join(dir, "plugin.json"), err)
+	}
+	return m, nil
+}
+
+// checkManifest 核对准备好的目录 dir 里的 plugin.json: 是本插件包, 版本是发布页上的 version。
+func checkManifest(dir, version string) error {
+	m, err := readManifest(dir)
+	if err != nil {
+		return err
+	}
+	if m.ID != pluginID || m.Version != version {
+		return fmt.Errorf("准备好的 plugin.json 是 %s %s, 不是预期的 %s %s", m.ID, m.Version, pluginID, version)
+	}
+	return nil
+}
+
+// copyTree 把目录 src 里的全部文件与子目录复制进已经存在的目录 dst, 保留文件的权限。安装目录里只该有
+// 普通文件与目录, 遇到别的 (如符号链接) 就报错, 不让 next/ 缺东西。
+func copyTree(src, dst string) error {
+	src, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == src {
+			return nil
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		switch {
+		case d.IsDir():
+			return os.Mkdir(target, 0o755)
+		case d.Type().IsRegular():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return copyFile(p, target, info.Mode().Perm())
+		}
+		return fmt.Errorf("安装目录里的 %s 不是普通文件或目录", rel)
+	})
+}
+
+func copyFile(src, dst string, perm fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(dst, perm) // 不受 umask 影响
+	}
+	return err
 }
 
 // installedTools 返回安装目录里附带工具的标识。plugin.json 没有标识, 或本系统的工具文件不全时
 // 返回空串, 这时更新要下载完整的插件包。
 func installedTools(home string) string {
-	b, err := os.ReadFile(filepath.Join(home, "plugin.json"))
-	if err != nil {
-		return ""
-	}
-	var m manifest
-	if json.Unmarshal(b, &m) != nil || m.Tools == "" {
+	m, err := readManifest(home)
+	if err != nil || m.Tools == "" {
 		return ""
 	}
 	dir := filepath.Join(home, "bin", runtime.GOOS+"-"+runtime.GOARCH)
@@ -225,9 +359,9 @@ func installedTools(home string) string {
 	return m.Tools
 }
 
-// downloadVerified 把 u 下载成临时文件并核对 SHA-256, 返回临时文件的路径。插件包附带 yt-dlp、
-// ffmpeg、deno, 有一百多 MB, 所以边下载边写盘, 不整个读进内存。
-func downloadVerified(ctx context.Context, client *http.Client, u, name, want string) (string, error) {
+// downloadVerified 把 u 下载成目录 dir 下的临时文件并核对 SHA-256, 返回临时文件的路径。插件包附带
+// yt-dlp、ffmpeg、deno, 有一百多 MB, 所以边下载边写盘, 不整个读进内存。
+func downloadVerified(ctx context.Context, client *http.Client, u, name, want, dir string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
@@ -240,11 +374,7 @@ func downloadVerified(ctx context.Context, client *http.Client, u, name, want st
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("%s: 状态码 %d", u, resp.StatusCode)
 	}
-	dir := "" // 没有数据目录时用系统的临时目录
-	if d, err := sdk.DataDir(); err == nil {
-		dir = d
-	}
-	f, err := os.CreateTemp(dir, "update-*.proxyplugin")
+	f, err := os.CreateTemp(dir, downloadPattern)
 	if err != nil {
 		return "", err
 	}
@@ -310,9 +440,9 @@ func packageManifest(pkg string) (manifest, error) {
 	return m, nil
 }
 
-// installPackage 把插件包写进安装目录: 先检查全部条目, 再写其它文件, plugin.json 最后写。
-// 内容没变的文件不重写: 附带的工具很少随插件一起变, 而 Windows 上正在运行的程序不能被替换。
-func installPackage(pkg, home, version string) error {
+// installPackage 把插件包装进目录 dir: 先检查全部条目与 plugin.json 里的 id、版本, 再写文件,
+// 覆盖 dir 里已有的同名文件。
+func installPackage(pkg, dir, version string) error {
 	zr, raw, m, files, err := openPackage(pkg)
 	if err != nil {
 		return err
@@ -327,15 +457,11 @@ func installPackage(pkg, home, version string) error {
 		if strings.HasPrefix(name, "bin/") {
 			mode = 0o755
 		}
-		dst := filepath.Join(home, filepath.FromSlash(name))
-		if sameContent(dst, f) {
-			continue
-		}
-		if err := writeEntry(dst, f, mode); err != nil {
+		if err := writeEntry(filepath.Join(dir, filepath.FromSlash(name)), f, mode); err != nil {
 			return err
 		}
 	}
-	return writeReplace(filepath.Join(home, "plugin.json"), bytes.NewReader(raw), 0o644)
+	return writeReplace(filepath.Join(dir, "plugin.json"), bytes.NewReader(raw), 0o644)
 }
 
 func allowedEntry(name string) bool {
@@ -368,25 +494,6 @@ func readEntry(f *zip.File, limit int64) ([]byte, error) {
 		err = fmt.Errorf("%s 过大", f.Name)
 	}
 	return b, err
-}
-
-// sameContent 判断安装目录里的 dst 是否已与插件包里的 f 相同: 大小与 CRC-32 都一致。
-// 插件包整体已核对过 SHA-256, 这里只用来跳过没变的文件。
-func sameContent(dst string, f *zip.File) bool {
-	info, err := os.Stat(dst)
-	if err != nil || !info.Mode().IsRegular() || uint64(info.Size()) != f.UncompressedSize64 {
-		return false
-	}
-	in, err := os.Open(dst)
-	if err != nil {
-		return false
-	}
-	defer in.Close()
-	h := crc32.NewIEEE()
-	if _, err := io.Copy(h, in); err != nil {
-		return false
-	}
-	return h.Sum32() == f.CRC32
 }
 
 func writeEntry(dst string, f *zip.File, mode os.FileMode) error {
@@ -427,12 +534,19 @@ func writeReplace(dst string, r io.Reader, mode os.FileMode) error {
 // checkInterval 是两次检查更新的最短间隔; 记录在数据目录的 update-checked 文件里, 重启不会让它提前。
 const checkInterval = 24 * time.Hour
 
-// RunPluginUpdater 在插件进程里定期检查更新, 直到 ctx 结束。home 为空或版本不是 x.y.z 时不检查。
+// RunPluginUpdater 在插件进程里定期检查更新, 直到 ctx 结束: 有新版本时在数据目录的 update/next/
+// 里准备好, 由宿主下次启动插件包时换上。插件进程照常运行当前版本, 不退出, 也不改安装目录 home。
+// home 为空、没有数据目录或版本不是 x.y.z 时不检查。
 func RunPluginUpdater(ctx context.Context, home, version string, logf func(string, ...any)) {
 	if home == "" {
 		return
 	}
 	if _, ok := parseVersion(version); !ok {
+		return
+	}
+	dataDir, err := sdk.DataDir()
+	if err != nil {
+		logf("没有数据目录, 不检查更新: %v", err)
 		return
 	}
 	// 启动后先等一会儿, 不和宿主启动时的其它工作抢网络。
@@ -449,13 +563,12 @@ func RunPluginUpdater(ctx context.Context, home, version string, logf func(strin
 		case <-time.After(wait):
 		}
 		markChecked()
-		got, err := UpdatePlugin(ctx, fetch.ExternalClient(30*time.Minute), home, version)
+		got, err := PrepareNext(ctx, fetch.ExternalClient(30*time.Minute), home, dataDir, version)
 		switch {
 		case err != nil:
-			logf("update check failed: %v", err)
+			logf("检查更新失败: %v", err)
 		case got != "":
-			logf("updated to %s; the host restarts the plugin with the new version", got)
-			return
+			logf("已准备好新版本 %s, 宿主下次启动插件包时换上", got)
 		}
 		wait = checkInterval
 	}

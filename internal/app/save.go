@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -32,7 +33,8 @@ func (a *App) saveEntry(ctx context.Context, m sdk.MediaInfo, dir string, progre
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	base := fileBase(m)
+	cfg := a.cfg.get()
+	base := fileBase(m, cfg.FilenameLen, cfg.FilenameTime)
 	var (
 		saved string
 		err   error
@@ -45,8 +47,20 @@ func (a *App) saveEntry(ctx context.Context, m sdk.MediaInfo, dir string, progre
 	if err != nil {
 		return "", err
 	}
+	var transcodeErr error
+	if cfg.TranscodeHEVC && contentKind(m) == "video" {
+		if _, err := fetch.TranscodeToH264(ctx, saved, progress); errors.Is(err, fetch.ErrCancelled) {
+			return "", err
+		} else if err != nil {
+			log.Printf("transcode %s: %v", saved, err)
+			transcodeErr = err
+		}
+	}
 	if err := a.writeMetadata(saved, m); err != nil {
 		return saved, fmt.Errorf(lang.T("已下载, 但元数据写入失败: %w", "Downloaded, but the metadata couldn't be written: %w"), err)
+	}
+	if transcodeErr != nil {
+		return saved, fmt.Errorf(lang.T("已下载, 但%w", "Downloaded, but %w"), transcodeErr)
 	}
 	return saved, nil
 }
@@ -72,14 +86,9 @@ func (a *App) saveMedia(ctx context.Context, m sdk.MediaInfo, dir, base string, 
 	if m.Url == "" {
 		return "", errors.New(lang.T("条目没有下载地址", "This item has no download address"))
 	}
-	cfg := a.cfg.get()
-	var proxy *url.URL
-	if cfg.DownloadProxy {
-		proxy = parseProxy(cfg.UpstreamProxy)
-	}
 	p, err := fetch.Download(ctx, m.Url, filepath.Join(dir, base+suffix), fetch.Options{
 		Headers: fetch.HeadersFromOtherData(m.OtherData[sdk.OtherKeyHeaders]),
-		Proxy:   proxy,
+		Proxy:   fetch.ProxyFor(m.Url),
 		Progress: func(done, total int64) {
 			if total > 0 {
 				progress(fmt.Sprintf("%d%%", done*100/total))
@@ -128,6 +137,10 @@ func (a *App) saveArticle(ctx context.Context, m sdk.MediaInfo, content []byte, 
 		}
 		client := a.downloadClient()
 		referer := pageOrigin(m)
+		ua := userAgent
+		if s := strings.TrimSpace(a.cfg.get().UserAgent); s != "" {
+			ua = s
+		}
 		var mu sync.Mutex
 		sem := make(chan struct{}, 4)
 		var wg sync.WaitGroup
@@ -137,7 +150,7 @@ func (a *App) saveArticle(ctx context.Context, m sdk.MediaInfo, content []byte, 
 			sem <- struct{}{}
 			go func(u string) {
 				defer func() { <-sem; wg.Done() }()
-				name, err := downloadImage(ctx, client, u, referer, filepath.Join(dir, filesName))
+				name, err := downloadImage(ctx, client, u, referer, ua, filepath.Join(dir, filesName))
 				mu.Lock()
 				defer mu.Unlock()
 				done++
@@ -206,7 +219,7 @@ func pageOrigin(m sdk.MediaInfo) string {
 
 const maxImageBytes = 50 << 20
 
-func downloadImage(ctx context.Context, client *http.Client, u, referer, dir string) (string, error) {
+func downloadImage(ctx context.Context, client *http.Client, u, referer, ua, dir string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
@@ -214,7 +227,7 @@ func downloadImage(ctx context.Context, client *http.Client, u, referer, dir str
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", ua)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -377,24 +390,55 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// entryTitle 是条目的标题: 平台给的标题, 否则取说明文字的第一行。
+// entryTitle 是条目的标题: 平台给的标题, 否则取说明文字的第一行, 再没有时取地址里的文件名
+// (资源捕获列出的条目多半只有地址)。界面上的标题按同样的先后取。
 func entryTitle(m sdk.MediaInfo) string {
 	if t := strings.TrimSpace(m.Title); t != "" {
 		return t
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(m.Description), "\n")
-	return strings.TrimSpace(line)
+	if line = strings.TrimSpace(line); line != "" {
+		return line
+	}
+	return urlFileName(firstNonEmpty(m.Url, m.CanonicalURL))
+}
+
+// urlFileName 是地址路径的最后一段, 已解码; 没有时为空。
+func urlFileName(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	name := path.Base(u.Path)
+	if name == "/" || name == "." {
+		return ""
+	}
+	return strings.TrimSpace(name)
 }
 
 var unsafeName = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)
 
-// fileBase 由标题生成文件名 (不含扩展名): 去掉文件系统不允许的字符, 最长 80 个字。
-func fileBase(m sdk.MediaInfo) string {
-	name := unsafeName.ReplaceAllString(entryTitle(m), " ")
+// maxBaseBytes 是文件名 (不含扩展名) 最多占的字节数。多数文件系统的文件名上限是 255 字节,
+// 要给扩展名、重名时加的 (1)、文章旁的 _files 留出位置; 80 个汉字正好 240 字节。
+const maxBaseBytes = 240
+
+// fileBase 由标题生成文件名 (不含扩展名): 去掉文件系统不允许的字符, 最长 maxLen 个字
+// (设置里的文件名长度, 默认 80); withTime 时在后面加 _YYYYMMDDhhmmss。加上时间后仍不超过
+// maxBaseBytes 字节, 超出时截短标题。
+func fileBase(m sdk.MediaInfo, maxLen int, withTime bool) string {
+	if maxLen <= 0 {
+		maxLen = defaultFilenameLen
+	}
+	title := entryTitle(m)
+	// 取自地址的文件名常带着与条目相同的扩展名, 去掉它, 免得存成 photo.jpg.jpg。
+	if ext := path.Ext(title); ext != "" && strings.EqualFold(ext, m.Suffix) {
+		title = strings.TrimSuffix(title, ext)
+	}
+	name := unsafeName.ReplaceAllString(title, " ")
 	name = strings.Join(strings.Fields(name), " ")
 	name = strings.Trim(name, ". ")
-	if utf8.RuneCountInString(name) > 80 {
-		name = string([]rune(name)[:80])
+	if utf8.RuneCountInString(name) > maxLen {
+		name = string([]rune(name)[:maxLen])
 		name = strings.TrimRight(name, ". ")
 	}
 	if name == "" {
@@ -403,7 +447,29 @@ func fileBase(m sdk.MediaInfo) string {
 	if name == "" {
 		name = "untitled"
 	}
-	return name
+	stamp := ""
+	if withTime {
+		stamp = "_" + time.Now().Format("20060102150405")
+	}
+	if len(name)+len(stamp) > maxBaseBytes {
+		r := []rune(name)
+		for len(r) > 1 && len(string(r))+len(stamp) > maxBaseBytes {
+			r = r[:len(r)-1]
+		}
+		name = strings.TrimRight(string(r), ". ")
+	}
+	return name + stamp
+}
+
+// progressKind 把进度文字里的数字去掉, 得到它是哪一类进度: 「45%」与「46%」同类,
+// 「转码中」与「100%」不同类。保存时按它决定哪些进度可以跳过不显示。
+func progressKind(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' || r == '.' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // uniquePath 在 p 已存在时返回「名称(1).扩展名」「名称(2).扩展名」…中第一个不存在的。

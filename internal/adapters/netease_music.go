@@ -392,7 +392,10 @@ func (p *NeteaseMusicPlugin) maybeEmit(s *neteaseSong) {
 		PublishTime:    s.PublishSec,
 		ExternalID:     s.ID,
 		CanonicalURL:   "https://music.163.com/song?id=" + s.ID,
-		OtherData:      other,
+		// 条目只在拿到播放地址 (/song/enhance/player/url) 后报出, 网页只在开始播放一首歌时请求它;
+		// 歌曲详情与歌词单独到达时不报出。所以报出即播放过。
+		Played:    true,
+		OtherData: other,
 	}
 	p.bridge.MarkMedia(songSign) // urlSign 已在函数开头登记
 	p.bridge.Send("newResources", res)

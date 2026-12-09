@@ -6,7 +6,8 @@ package app
 //  1. 只看浏览器打开网页时的主文档 (Sec-Fetch-Dest: document) 且是 text/html 的响应;
 //     iframe 里的广告、接口返回的 HTML 片段都不算。
 //  2. 广告、追踪与搜索结果页一票否决 (adBlocklist)。
-//  3. 按页面结构判断像不像一篇正文 (looksLikeArticle), 挡掉应用外壳、列表页等。
+//  3. 按页面结构判断像不像一篇正文 (looksLikeArticle), 挡掉应用外壳、列表页等;
+//     打开了「网页宽松」时放宽为 2 KB 以上的网页都算。
 //
 // 通过的页面用 Readability 提取正文。它是 Mozilla Readability.js 0.6.0 的 Go 移植;
 // 对所有网页一视同仁, 不针对任何网站做专门解析。
@@ -83,6 +84,7 @@ var adBlocklist = []string{
 type webpagePlugin struct {
 	bridge *sdk.Bridge
 	sem    chan struct{} // 同时提取的网页数
+	relax  func() bool   // 「网页宽松」打开着; nil 表示关
 }
 
 func newWebpagePlugin() *webpagePlugin {
@@ -132,7 +134,7 @@ func (p *webpagePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *ht
 			return resp
 		}
 	}
-	if !looksLikeArticle(body) {
+	if !looksLikeArticle(body, p.relax != nil && p.relax()) {
 		return resp
 	}
 	// 先记下这个网页, 同一网页重复打开时不再提取; 清空列表后会重新列出。
@@ -206,7 +208,9 @@ func extractWebpage(body []byte, contentType, pageURL string) (m sdk.MediaInfo, 
 		Author:       byline,
 		CanonicalURL: pageURL,
 		PublishTime:  published,
-		OtherData:    map[string]string{},
+		// 只看浏览器打开网页时的主文档, 报出即打开过。
+		Played:    true,
+		OtherData: map[string]string{},
 	}
 	page = readablePage(art, title, byline, pageURL, content.String(), published)
 	m.Size = float64(len(page))
@@ -282,9 +286,14 @@ td, th { padding: 4px 8px; border: 1px solid #d0d7de; }
 
 // looksLikeArticle 判断网页像不像一篇正文:
 // 声明了 og:type=article、有 <article> 标签, 或者至少 3 KB 且有 3 个以上段落。
-func looksLikeArticle(body []byte) bool {
+// relax 为 true (打开了「网页宽松」) 时, 至少 2 KB 的网页都算, 用来找回结构不典型的正文页;
+// 提取出的正文仍要有 minWebpageText 个字才列出。
+func looksLikeArticle(body []byte, relax bool) bool {
 	if bytes.Contains(body, []byte(`og:type" content="article"`)) || bytes.Contains(body, []byte("<article")) {
 		return true
+	}
+	if relax {
+		return len(body) >= 2000
 	}
 	return len(body) >= 3000 && bytes.Count(body, []byte("<p")) >= 3
 }

@@ -27,6 +27,8 @@ type Config struct {
 	ToolDirs []string
 	// ConnectTimeout 是等宿主连上两条连接的时限, 0 取 30 秒。
 	ConnectTimeout time.Duration
+	// OnReady 不为空时, 在握手完成、两条连接都连上之后另起 goroutine 调用一次, 不挡住服务。
+	OnReady func()
 }
 
 // conn 让 rpc 编解码器从已经读过握手行的缓冲里继续读。
@@ -71,13 +73,10 @@ func Serve(cfg Config, adapters []sdk.Plugin) error {
 
 	h.attach(rpc.NewClientWithCodec(jsonrpc.NewClientCodec(hostConn)))
 	defer hostConn.Close()
-	fetch.Setup(fetch.Env{
-		UpstreamProxy: func() string { return h.configString("upstream_proxy") },
-		DownloadProxy: func() bool { return h.configBool("download_proxy") },
-		FFmpegPath:    func() string { return h.configString("ffmpeg_path") },
-		ToolDirs:      cfg.ToolDirs,
-		Logf:          log.Printf,
-	})
+	fetch.Setup(hostEnv(h, cfg.ToolDirs))
+	if cfg.OnReady != nil {
+		go cfg.OnReady()
+	}
 
 	server := rpc.NewServer()
 	if err := server.RegisterName("Plugin", svc); err != nil {
@@ -86,6 +85,22 @@ func Serve(cfg Config, adapters []sdk.Plugin) error {
 	server.ServeCodec(jsonrpc.NewServerCodec(pluginConn))
 	log.Print("plugin connection closed, exiting")
 	return nil
+}
+
+// hostEnv 是插件模式的下载设定, 每一项用到时经 Host.GetConfig 向宿主取 (键见 plugin-protocol.md)。
+// 宿主不认识的键返回 null, 这时按默认值处理: 画质原画, 内置的浏览器标识, 重放全部请求头, 分 4 段。
+func hostEnv(h *host, toolDirs []string) fetch.Env {
+	return fetch.Env{
+		UpstreamProxy: func() string { return h.configString("upstream_proxy") },
+		DownloadProxy: func() bool { return h.configBool("download_proxy") },
+		FFmpegPath:    func() string { return h.configString("ffmpeg_path") },
+		ToolDirs:      toolDirs,
+		Quality:       func() int { return h.configInt("quality") },
+		UserAgent:     func() string { return h.configString("user_agent") },
+		UseHeaders:    func() string { return h.configString("use_headers") },
+		Segments:      func() int { return h.configInt("segments") },
+		Logf:          log.Printf,
+	}
 }
 
 // accept 等宿主连上 plugin 与 host 两个角色; 令牌不符或角色不明的连接直接断开。

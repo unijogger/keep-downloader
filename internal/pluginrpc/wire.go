@@ -34,6 +34,9 @@ type AdapterInfo struct {
 	Name     string `json:"name"`
 	Title    string `json:"title"`
 	Category string `json:"category"`
+	// Fetch 为真表示适配器实现了 sdk.Fetcher, 它报出的条目有的要由它自己下载; 为假时宿主可以
+	// 不经插件, 直接用通用下载器下载它的条目。
+	Fetch bool `json:"fetch"`
 }
 
 type DescribeReply struct {

@@ -101,9 +101,21 @@ func generateCA(now time.Time) (certPEM, keyPEM []byte, err error) {
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
 }
 
+// platformTrusted 是系统证书校验之外的信任判断, 没有时为 nil。Linux 上查 NSS 证书库
+// (sysproxy_linux.go), 因为 installCA 把根证书装在那里, 而系统的证书校验看不到它。
+var platformTrusted func(cert *x509.Certificate) bool
+
 // trusted 判断系统是否信任这张根证书: 用它签一张测试用的网站证书, 交给系统的证书校验,
-// 与浏览器打开 HTTPS 网站时的判断方式相同。
+// 与浏览器打开 HTTPS 网站时的判断方式相同。Linux 上另外认 NSS 证书库里的信任 (platformTrusted)。
 func (a *authority) trusted() bool {
+	if platformTrusted != nil && platformTrusted(a.cert) {
+		return true
+	}
+	return a.systemTrusted()
+}
+
+// systemTrusted 用系统的证书校验判断: macOS 是钥匙串, Windows 是证书存储, Linux 是 /etc/ssl/certs 等。
+func (a *authority) systemTrusted() bool {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return false

@@ -6,6 +6,8 @@ import (
 	"io"
 	"log"
 	"net/rpc"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/unijogger/keep-downloader/internal/fetch"
@@ -65,6 +67,18 @@ func (h *host) configString(key string) string {
 func (h *host) configBool(key string) bool {
 	b, _ := h.config(key).(bool)
 	return b
+}
+
+// configInt 取数值设置。JSON 的数字解出来是 float64; 宿主写成字符串的也认。取不到时为 0。
+func (h *host) configInt(key string) int {
+	switch v := h.config(key).(type) {
+	case float64:
+		return int(v)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(v))
+		return n
+	}
+	return 0
 }
 
 // bridge 为一个适配器生成 Bridge。经 Send 报出的条目在 OtherData 里记下适配器名,

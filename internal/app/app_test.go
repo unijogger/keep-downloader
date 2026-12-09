@@ -477,7 +477,7 @@ func TestFileBase(t *testing.T) {
 		{sdk.MediaInfo{Title: long}, strings.Repeat("长", 80)},
 		{sdk.MediaInfo{Title: "..", Id: "id2"}, "id2"},
 	} {
-		if got := fileBase(c.m); got != c.want {
+		if got := fileBase(c.m, defaultFilenameLen, false); got != c.want {
 			t.Errorf("fileBase(%+v) = %q, want %q", c.m.Title, got, c.want)
 		}
 	}

@@ -375,6 +375,8 @@ func (p *WxArticlePlugin) handleWechatArticle(req *http.Request, body []byte, ra
 		// 阅读数与评论经 EnrichBySession 按它关联到同一篇文章.
 		// 与视频 wrapper.id 不同源, 用法相同.
 		ExternalID: id,
+		// 只看 mp.weixin.qq.com 带正文标记的主文档, 它只在打开这篇文章时加载。所以报出即打开过。
+		Played: true,
 	}
 	if province != "" {
 		res.OtherData["location"] = province // 发布地点

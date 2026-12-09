@@ -13,8 +13,8 @@ import (
 
 // Env 是下载需要的外部设定。函数字段为 nil 时按空值处理。
 type Env struct {
-	// UpstreamProxy 返回上游代理地址 (如 http://127.0.0.1:7890), 空表示没有。
-	// YouTube 下载与 yt-dlp 本身的下载总是走它; 通用下载只在 DownloadProxy 为真时走它。
+	// UpstreamProxy 返回上游代理地址 (如 http://127.0.0.1:7890), 空表示没有; 外壳在用户关掉
+	// 上游代理时返回空。YouTube 下载与 yt-dlp 本身的下载总是走它; 通用下载见 ProxyFor。
 	UpstreamProxy func() string
 	DownloadProxy func() bool
 	// FFmpegPath 返回设置里指定的 ffmpeg 路径, 空表示自动查找 (见 tools.go)。
@@ -23,7 +23,14 @@ type Env struct {
 	ToolDirs []string
 	// Quality 返回视频号画质档: 0 原画, 1 超清, 2 高清, 3 标清, 4 流畅。
 	Quality func() int
-	Logf    func(format string, args ...any)
+	// UserAgent 返回通用下载在请求头里没有浏览器标识时用的 User-Agent, 空表示用内置的 defaultUA。
+	UserAgent func() string
+	// UseHeaders 返回通用下载重放哪些请求头: 空或 default 表示记录下来的全部; 否则是逗号分隔的
+	// 请求头名单, 只发名单里的 (见 headerAllowList)。
+	UseHeaders func() string
+	// Segments 返回通用下载的分段数, <=0 时取 4。
+	Segments func() int
+	Logf     func(format string, args ...any)
 }
 
 var (
@@ -80,17 +87,78 @@ func ExternalClient(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: transport, Timeout: timeout}
 }
 
-// genericProxyURL 是通用下载使用的代理: 只有打开了 download_proxy (保存文件时也经由上游代理) 才用。
-func genericProxyURL() *url.URL {
+// upstreamHosts 是在国内被 DNS 污染、直连必然失败的域名 (连同子域): YouTube 的视频流、封面与头像。
+// 浏览器播放时经由上游代理拿到它们, 下载也得走同一条路, 所以不看 download_proxy。
+var upstreamHosts = []string{"googlevideo.com", "ytimg.com", "ggpht.com", "youtube.com", "googleusercontent.com"}
+
+func needsUpstream(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	for _, d := range upstreamHosts {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// ProxyFor 返回通用下载访问 rawURL 时用的代理, nil 表示直连。upstreamHosts 里的域名只要有
+// 上游代理就经由它; 其余只在打开了 download_proxy (下载时也经过上游代理) 时经由它。
+func ProxyFor(rawURL string) *url.URL {
+	up := upstreamProxyURL()
+	if up == nil {
+		return nil
+	}
+	if u, err := url.Parse(rawURL); err == nil && needsUpstream(u.Hostname()) {
+		return up
+	}
 	if f := current().DownloadProxy; f != nil && f() {
-		return upstreamProxyURL()
+		return up
 	}
 	return nil
 }
 
 func quality() int {
 	if f := current().Quality; f != nil {
-		return f()
+		if q := f(); q >= 0 && q <= 4 {
+			return q
+		}
 	}
 	return 0
+}
+
+// userAgent 是请求头里没有浏览器标识时用的 User-Agent。
+func userAgent() string {
+	if f := current().UserAgent; f != nil {
+		if ua := strings.TrimSpace(f()); ua != "" {
+			return ua
+		}
+	}
+	return defaultUA
+}
+
+// headerAllowList 解出 use_headers 的请求头名单 (规范化的名称); 返回 nil 表示不限, 重放全部。
+func headerAllowList() map[string]bool {
+	raw := ""
+	if f := current().UseHeaders; f != nil {
+		raw = strings.TrimSpace(f())
+	}
+	if raw == "" || strings.EqualFold(raw, "default") {
+		return nil
+	}
+	allow := map[string]bool{}
+	for _, name := range strings.Split(raw, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			allow[http.CanonicalHeaderKey(name)] = true
+		}
+	}
+	return allow
+}
+
+func segments() int {
+	if f := current().Segments; f != nil {
+		if n := f(); n > 0 {
+			return n
+		}
+	}
+	return 4
 }

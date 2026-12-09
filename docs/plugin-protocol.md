@@ -16,8 +16,8 @@
    |---|---|
    | `PROXY_PLUGIN_PROTOCOL` | 宿主支持的协议版本，当前为 `1` |
    | `PROXY_PLUGIN_TOKEN` | 本次启动的随机令牌 |
-   | `PROXY_PLUGIN_HOME` | 插件包的安装目录 |
-   | `PROXY_PLUGIN_DATA_DIR` | 插件自己的数据目录，移除插件包时由宿主删除 |
+   | `PROXY_PLUGIN_HOME` | 插件包的安装目录，插件不改写它 |
+   | `PROXY_PLUGIN_DATA_DIR` | 插件自己的数据目录，移除插件包时由宿主删除。插件在其中的 `update/next/` 里准备新版本，见第 6 节 |
 
 2. 插件监听 `127.0.0.1` 上的随机端口，向标准输出写一行 `PROXYPLUGIN 1 127.0.0.1:<端口>`。
 3. 宿主连接两次，每条连接的第一行是 `<角色> <令牌>\n`，令牌不符时插件断开：
@@ -30,13 +30,13 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `Plugin.Describe` | `{protocol}` | `{protocol, plugins: [{name, title, category}]}` |
+| `Plugin.Describe` | `{protocol}` | `{protocol, plugins: [{name, title, category, fetch}]}` |
 | `Plugin.Match` | `{host, path}` | `{names}` |
 | `Plugin.OnRequest` | `{call_id, name, request}` | `{took_over, request, response}` |
 | `Plugin.OnResponse` | `{call_id, name, request, response}` | `{took_over, response}` |
 | `Plugin.Fetch` | `{job_id, media, dir, file_name}` | `{handled, path}` |
 
-- **`Describe`** 列出本插件包里的每个适配器。`name` 是宿主用来启停的名字，`title` 是给用户看的名称，`category` 为 `specific` 或 `generic`。
+- **`Describe`** 列出本插件包里的每个适配器。`name` 是宿主用来启停的名字，`title` 是给用户看的名称，`category` 为 `specific` 或 `generic`。`fetch` 为真表示这个适配器实现了 `Fetch`，它报出的条目可能要由插件自己下载（视频号要解密，YouTube 与哔哩哔哩要用 yt-dlp）；为假时 `Fetch` 总是返回 `handled: false`。宿主据此决定下载这个适配器的条目时要不要先调用 `Fetch`、插件没在运行时能不能直接用通用下载器；为假的条目可以不经插件直接下载。
 - **`Match`** 返回匹配的适配器名。结果只能取决于 host 与 path，宿主可以缓存。
 - **`OnRequest` / `OnResponse`** 中的 `request` 为 `{method, url, host, header, body?}`，`response` 为 `{status, header, body?}`，`header` 是 `{名称: [值, ...]}`，`body` 用 base64 编码。
 - **`Fetch`** 把一条条目下载到宿主给出的目录 `dir`。适配器能自己下载时返回 `handled: true` 和文件完整路径；不需要自己下载时返回 `handled: false`，宿主改用通用下载器。
@@ -58,7 +58,17 @@
 | `Host.Progress` | `{job_id, message}` | — |
 
 - **`Send`** 的 `type` 只能是 `newResources`、`videoPlayed`、`galleryViewed`。`newResources` 的 `data` 是一条 `MediaInfo`。
-- **`GetConfig`** 只开放 `upstream_proxy`、`download_proxy`、`ffmpeg_path`。
+- **`GetConfig`** 只开放下表中的键。插件在每次用到时取，宿主没有给出的键回答 `null`，插件按默认值处理。数值也可以写成字符串，如 `"4"`。
+
+  | 键 | 类型 | 含义 | `null` 或空时 |
+  |---|---|---|---|
+  | `upstream_proxy` | 字符串 | 上游代理地址，如 `http://127.0.0.1:7890`。宿主关掉了上游代理时回答空字符串 | 直连 |
+  | `download_proxy` | 布尔 | 通用下载是否也经过上游代理；YouTube 相关域名不看这一项，有上游代理就经过它 | 否 |
+  | `ffmpeg_path` | 字符串 | ffmpeg 的路径 | 用附带的或在 `PATH` 里找 |
+  | `quality` | 整数 0–4 | 视频号画质：0 原画，1 超清，2 高清，3 标清，4 流畅 | 0 |
+  | `user_agent` | 字符串 | 请求头里没有浏览器标识时补上的 User-Agent | 内置的浏览器标识 |
+  | `use_headers` | 字符串 | 重放哪些记录下来的请求头：`default` 表示全部，否则是逗号分隔的名单，只发名单里的 | 全部 |
+  | `segments` | 整数 | 通用下载一个文件分几段同时下载 | 4 |
 - **`MediaInfo` 与 `CommentEnrichment`** 的 JSON 字段名与 [internal/sdk/sdk.go](../internal/sdk/sdk.go) 中结构体的字段名相同。适配器自己要用的数据放进 `OtherData`，宿主原样带回。
 - **`OtherData`** 里有两类键。描述条目本身的键列在 `sdk.MetadataKeys` 中，宿主可以把它们与条目一起保存：
 
@@ -115,4 +125,16 @@ bin/darwin-arm64/
 
 宿主启动的是 `bin/<系统>-<架构>/` 下与 `exec` 同名的程序。从安装目录的副本启动时，副本可以只含插件程序：插件也会到 `PROXY_PLUGIN_HOME/bin/<系统>-<架构>/` 下找附带的工具。
 
-插件包自己负责更新：发现新版本后，先下载只含插件程序的更新文件 `keep-downloader-plugin-update-<版本>-<系统>-<架构>.zip`，格式与插件包相同。它的 `tools` 与已安装的相同、安装目录里的工具也齐全时，就装它；否则改为下载完整的插件包。插件替换 `PROXY_PLUGIN_HOME` 里的文件，最后写入 `plugin.json`；宿主看到版本变化后重启插件。宿主因此必须允许插件在运行中改写安装目录，例如从安装目录的副本启动插件进程。内容没变的文件插件不重写，附带的工具在版本不变时保持原样。
+**更新在下次启动时生效。** 插件包自己准备新版本，宿主在下次启动插件包前换上。以下约定属于第 1 版协议。
+
+**插件的做法：**
+
+- **检查。** 插件定期查询本项目的发布页，最多 24 小时一次，第一次在启动 2 分钟后。
+- **位置。** 发现新版本后，插件在数据目录（`PROXY_PLUGIN_DATA_DIR`）下的 `update/next/` 里准备新版本。`next/` 是一份完整的插件包安装目录，内容与把新版插件包装好之后的安装目录完全相同，含 `plugin.json`。插件不改 `PROXY_PLUGIN_HOME`，进程照常运行旧版本，不退出。
+- **准备方法。** 先下载只含插件程序的更新文件 `keep-downloader-plugin-update-<版本>-<系统>-<架构>.zip`，格式与插件包相同。它的 `tools` 与已安装的相同、安装目录里的工具也齐全时，把安装目录完整复制一份，再把更新文件装进副本；否则改为下载完整的插件包，装进空目录。两种文件都核对发布页 `SHA256SUMS` 里的 SHA-256。装完核对其中的 `plugin.json`：`id` 是本插件包的 id，`version` 是发布页上的版本。
+- **原子性。** 新目录先在 `update/` 下的临时目录 `next.tmp-*` 里准备，核对通过后删掉旧的 `next/`，再把临时目录改名为 `next/`。宿主看到 `next/` 时，它一定是完整的。中途失败时插件删掉临时目录，原有的 `next/` 不动。
+- **再次检查。** `next/` 已是发布页上的版本时不再下载。发布页又有更新的版本时，插件按同样方法替换 `next/`。
+
+**宿主的做法：** 宿主启动一个插件包的进程之前，若它的数据目录下有 `update/next/plugin.json`，按在设置页安装插件包时的同样规则校验 `next/`：`id` 必须与已安装的相同，版本必须比已安装的新，其余检查同安装。通过就用 `next/` 替换安装目录，再删除 `next/`；不通过就记日志并删除 `next/`，照旧启动已安装的版本。
+
+宿主只在启动插件包时检查 `next/`，所以新版本在宿主下次启动时生效，或者在设置页重新安装、移除后再装时生效。宿主不会因为插件包更新而在使用中途重启它。

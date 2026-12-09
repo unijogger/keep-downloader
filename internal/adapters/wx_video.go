@@ -682,6 +682,8 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 		id = urlSign
 	}
 
+	// Played 留空: 视频在页面渲染时就报出, 推荐流会预载。用户真正播放时视频流经过代理,
+	// OnResponse 发出 videoPlayed, 外壳据此把条目标为看过。
 	res := sdk.MediaInfo{
 		Id:             id,
 		Url:            rawUrl,
@@ -1073,10 +1075,13 @@ func (p *WxVideoPlugin) captureGallery(feed, desc map[string]interface{}, media 
 		p.bridge.MarkMedia(sign)
 	}
 	p.galleryMu.Unlock()
+	// 图集的 getter 在推荐流预载时也会被调用, 这时报出的条目不算看过;
+	// 只有图片播放器激活时 (galleryViewed) 才是用户真正打开了这个图集。
 	if newGallery {
 		p.bridge.Send("newResources", res)
 	}
 	if viewed {
+		res.Played = true
 		p.bridge.Send("galleryViewed", res)
 	}
 }

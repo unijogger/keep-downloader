@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,9 +14,10 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 )
 
-// mitmPorts 是要解密的端口。开启代理后, 所有网站的 HTTPS (443 端口) 都在本机解密,
-// 适配器与通用网页才看得到任意网页的内容; 解密只在本机进行, 内容不离开这台电脑。
-// 其它端口上经 CONNECT 建立的连接多半不是网页 (也可能根本不是 TLS), 原样转发。
+// mitmPorts 是要解密的端口。开启代理后, HTTPS (443 端口) 在本机解密, 适配器与通用网页
+// 才看得到任意网页的内容; 解密只在本机进行, 内容不离开这台电脑。哪些网站解密由解密规则决定
+// (mitm.go), 默认是全部。其它端口上经 CONNECT 建立的连接多半不是网页 (也可能根本不是 TLS),
+// 不看规则, 原样转发。
 var mitmPorts = map[string]bool{"443": true}
 
 func needsMITM(hostPort string) bool {
@@ -24,6 +26,22 @@ func needsMITM(hostPort string) bool {
 		port = "443" // CONNECT 不带端口时按 HTTPS 的默认端口
 	}
 	return mitmPorts[port]
+}
+
+// targetHostPort 是请求要访问的 host:port, 没写端口时按协议的默认端口。
+func targetHostPort(r *http.Request) string {
+	host := r.URL.Host
+	if host == "" {
+		host = r.Host
+	}
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	port := "80"
+	if r.URL.Scheme == "https" {
+		port = "443"
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), port)
 }
 
 func stripPort(host string) string {
@@ -56,10 +74,23 @@ func (c *certCache) Fetch(host string, gen func() (*tls.Certificate, error)) (*t
 	return cert, nil
 }
 
+// proxyHooks 是代理按设置做的判断, 字段为 nil 时按默认处理。
+type proxyHooks struct {
+	// decrypt 判断 443 端口上的网站 (不含端口) 是否解密, 按解密规则; nil 表示全部解密。
+	decrypt func(host string) bool
+	// refuse 判断是否拒绝转发这个请求到 hostPort, 用于挡住局域网经代理绕回本程序的请求。
+	refuse func(r *http.Request, hostPort string) bool
+}
+
 // newProxy 建立代理: 解密 HTTPS, 按适配器的 Matches 把请求与响应交给它们。
-// 适配器按列表的先后调用, 专门的适配器在前, 通用网页在最后。
+// 适配器按列表的先后调用, 专门的适配器在前, 通用网页与其它资源在最后。
 // ui 处理直接访问本程序 (而不是经由代理) 的请求, 也就是界面。upstream 返回当前的上游代理。
-func newProxy(ca *authority, adapters func() []sdk.Plugin, ui http.Handler, upstream func() *url.URL) *goproxy.ProxyHttpServer {
+// hooks 可以不给, 这时解密 443 端口上的所有网站、不拒绝任何请求。
+func newProxy(ca *authority, adapters func() []sdk.Plugin, ui http.Handler, upstream func() *url.URL, opts ...proxyHooks) *goproxy.ProxyHttpServer {
+	var hooks proxyHooks
+	if len(opts) > 0 {
+		hooks = opts[0]
+	}
 	p := goproxy.NewProxyHttpServer()
 	p.Logger = discardLogger{}
 	p.NonproxyHandler = ui
@@ -68,7 +99,10 @@ func newProxy(ca *authority, adapters func() []sdk.Plugin, ui http.Handler, upst
 	tlsConfig := goproxy.TLSConfigFromCA(&ca.tlsCert)
 	mitm := &goproxy.ConnectAction{Action: goproxy.ConnectMitm, TLSConfig: tlsConfig}
 	p.OnRequest().HandleConnectFunc(func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
-		if needsMITM(host) {
+		if hooks.refuse != nil && hooks.refuse(ctx.Req, host) {
+			return goproxy.RejectConnect, host
+		}
+		if needsMITM(host) && (hooks.decrypt == nil || hooks.decrypt(stripPort(host))) {
 			return mitm, host
 		}
 		return goproxy.OkConnect, host
@@ -94,6 +128,9 @@ func newProxy(ca *authority, adapters func() []sdk.Plugin, ui http.Handler, upst
 	}
 
 	p.OnRequest().DoFunc(func(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+		if hooks.refuse != nil && hooks.refuse(r, targetHostPort(r)) {
+			return r, goproxy.NewResponse(r, goproxy.ContentTypeText, http.StatusForbidden, "forbidden")
+		}
 		host, path := stripPort(r.Host), r.URL.Path
 		for _, a := range adapters() {
 			if !a.Matches(host, path) {

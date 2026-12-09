@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net"
 	"os"
@@ -94,6 +95,31 @@ func restoreSystemProxy(s sysProxyState) error {
 	return applyGnome(s)
 }
 
+// nssDB 是当前用户的 NSS 证书库, Chrome 与 Chromium 用它。
+func nssDB() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".pki", "nssdb"), nil
+}
+
+// Linux 上「根证书已被信任」指 NSS 证书库信任它, 或系统证书库信任它 (用户自己导入的)。
+// 没有 certutil 时只看系统证书库。Firefox 等用自己证书库的程序不在判断之内。
+func init() {
+	platformTrusted = func(cert *x509.Certificate) bool {
+		certutil, err := exec.LookPath("certutil")
+		if err != nil {
+			return false
+		}
+		dir, err := nssDB()
+		if err != nil {
+			return false
+		}
+		return nssTrusted(certutil, "sql:"+dir, cert)
+	}
+}
+
 // installCA 把根证书导入当前用户的 NSS 证书库 (Chrome / Chromium 使用)。Firefox 与系统
 // 证书库各有自己的导入方式, 返回的说明请用户手动导入。
 func installCA(certPath string) (string, error) {
@@ -101,11 +127,10 @@ func installCA(certPath string) (string, error) {
 	if _, err := exec.LookPath("certutil"); err != nil {
 		return "", fmt.Errorf(lang.T("没有找到 certutil (libnss3-tools), 请手动导入 %s: %w", "certutil (libnss3-tools) not found; import %s by hand: %w"), certPath, errUnsupported)
 	}
-	home, err := os.UserHomeDir()
+	dir, err := nssDB()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(home, ".pki", "nssdb")
 	db := "sql:" + dir
 	if _, err := os.Stat(filepath.Join(dir, "cert9.db")); err != nil {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

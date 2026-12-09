@@ -16,9 +16,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,6 +29,7 @@ import (
 	"github.com/unijogger/keep-downloader/internal/lang"
 	"github.com/unijogger/keep-downloader/internal/sdk"
 	"github.com/unijogger/keep-downloader/internal/update"
+	"github.com/unijogger/keep-downloader/internal/wxlite"
 )
 
 // userAgent 是本程序自己发请求 (下载文章图片) 时用的浏览器标识。
@@ -49,7 +50,9 @@ type App struct {
 	version   string
 	dataDir   string
 	sysLang   string // 系统的界面语言, 设置里选「跟随系统」时用它
-	addr      string // 代理与界面的地址, 如 127.0.0.1:8866
+	addr      string // 本机访问代理与界面的地址, 如 127.0.0.1:8866; 系统代理指向它
+	listen    string // 监听的地址, 启动时从设置读出, 改了设置要重启才变
+	exposed   bool   // 监听地址不是回环地址, 局域网也能连上 (见 listen.go)
 	cfg       *configStore
 	store     *store
 	ca        *authority
@@ -68,10 +71,21 @@ type App struct {
 
 	certMu sync.Mutex // 同一时间只把根证书交给系统一次, 免得叠出几个系统确认窗口
 
+	// wechatUsers 是 Windows 或 macOS 微信存放各账号数据的目录, Linux 上为空 (见 wechat.go)。
+	wechatUsers string
+	wechatMu    sync.Mutex // 检查微信配置一次只做一个
+
 	mu           sync.Mutex
 	trusted      bool
 	latest       *update.Release // 发布页上比当前更新的版本
 	captureSince time.Time       // 代理开启的时间, 不知道时为零值
+	autoSkip     *autoSkip       // 启动时没有自动开启代理的原因, 手动开关过后清掉
+	wechatNote   *wechatNote     // 检查微信配置后侧栏的说明, 用户关掉或程序退出前一直在
+
+	mitm atomic.Pointer[mitmRules] // 解密规则, 改了设置立即换掉
+
+	// resourceCapture 是「资源捕获」: 只在内存里, 默认关, 重启后复位。
+	resourceCapture atomic.Bool
 }
 
 // ErrAlreadyRunning 表示本程序已经有一个在运行, 占着代理端口。
@@ -117,11 +131,14 @@ func New(opt Options) (*App, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
+	c := cfg.get()
 	a := &App{
 		version:   opt.Version,
 		dataDir:   dataDir,
 		sysLang:   lang.System(),
-		addr:      net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.get().Port)),
+		addr:      c.localAddr(),
+		listen:    c.listenAddr(),
+		exposed:   c.exposed(),
 		cfg:       cfg,
 		store:     newStore(),
 		ca:        ca,
@@ -131,19 +148,30 @@ func New(opt Options) (*App, error) {
 		jobs:      map[string]context.CancelFunc{},
 		saves:     newSaveQueue(maxSaves),
 		library:   newLibrary(),
+
+		wechatUsers: wxlite.UsersDir(),
 	}
 	lang.Set(a.lang())
 	a.sysProxy = newSysProxy(dataDir, a.addr)
+	rules := compileMITMRules(c.MITMRules)
+	a.mitm.Store(&rules)
 	fetch.Setup(fetch.Env{
-		UpstreamProxy: func() string { return a.cfg.get().UpstreamProxy },
+		// 关掉「启用上游代理」时为空: 下载、yt-dlp 与发布页查询都直连。
+		UpstreamProxy: func() string { return a.cfg.get().upstream() },
 		DownloadProxy: func() bool { return a.cfg.get().DownloadProxy },
 		FFmpegPath:    func() string { return a.cfg.get().FFmpegPath },
 		ToolDirs:      []string{fetch.ExecutableDir()},
 		Quality:       func() int { return a.cfg.get().Quality },
+		UserAgent:     func() string { return a.cfg.get().UserAgent },
+		UseHeaders:    func() string { return a.cfg.get().UseHeaders },
+		Segments:      func() int { return a.cfg.get().Segments },
 		Logf:          log.Printf,
 	})
-	// 专门的适配器在前, 通用网页在最后: 代理按这个先后调用, 专门的适配器接管了的就不再往下走。
-	for _, p := range append(adapters.All(), sdk.Plugin(newWebpagePlugin())) {
+	// 专门的适配器在前, 通用网页与其它资源在最后: 代理按这个先后调用, 专门的适配器接管了的就不再往下走。
+	web := newWebpagePlugin()
+	web.relax = func() bool { return a.cfg.get().RelaxWebpage }
+	resources := newResourcePlugin(a.resourceCapture.Load, a.claimedBySpecific, a.store, a.downloadClient)
+	for _, p := range append(adapters.All(), web, resources) {
 		p.SetBridge(a.bridge(p.Name()))
 		a.adapters = append(a.adapters, p)
 	}
@@ -153,13 +181,13 @@ func New(opt Options) (*App, error) {
 // Start 开始监听代理与界面的地址, 并在后台检查证书与新版本。
 // 端口被另一个正在运行的本程序占着时返回 ErrAlreadyRunning。
 func (a *App) Start() error {
-	ln, err := net.Listen("tcp", a.addr)
+	ln, err := net.Listen("tcp", a.listen)
 	if err != nil {
 		if alreadyRunning(a.addr) {
 			return ErrAlreadyRunning
 		}
-		return fmt.Errorf(lang.T("端口 %s 已被占用, 请在设置文件 %s 里换一个端口: %w",
-			"port %s is in use; choose another port in the settings file %s: %w"), a.addr, a.cfg.path, err)
+		return fmt.Errorf(lang.T("没能监听 %s, 端口可能已被占用, 请在设置文件 %s 里换一个端口 (port) 或监听地址 (listen_host): %w",
+			"couldn't listen on %s; the port may be in use. Choose another port (port) or listen address (listen_host) in the settings file %s: %w"), a.listen, a.cfg.path, err)
 	}
 
 	// 上次异常退出时没能恢复的系统代理, 在这里恢复。
@@ -168,7 +196,10 @@ func (a *App) Start() error {
 	}
 
 	a.srv = &http.Server{
-		Handler:           newProxy(a.ca, func() []sdk.Plugin { return a.adapters }, a.uiHandler(), a.upstream),
+		Handler: newProxy(a.ca, func() []sdk.Plugin { return a.adapters }, a.uiHandler(), a.upstream, proxyHooks{
+			decrypt: a.decrypt,
+			refuse:  a.refuseProxy,
+		}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	go func() {
@@ -177,9 +208,16 @@ func (a *App) Start() error {
 			a.stop()
 		}
 	}()
-	go a.refreshTrust()
+	go func() {
+		trusted := a.refreshTrust()
+		if a.cfg.get().AutoCapture {
+			a.autoCapture(trusted)
+		}
+	}()
+	// 微信的 LiteApp 配置让视频号不经过代理时, 改掉它 (见 wechat.go)。
+	go a.checkWeChat()
 	go a.watchReleases()
-	log.Printf("keep-downloader %s: proxy and interface at http://%s/", a.version, a.addr)
+	log.Printf("keep-downloader %s: listening on %s, interface at http://%s/", a.version, a.listen, a.addr)
 	return nil
 }
 
@@ -292,9 +330,9 @@ func (a *App) adapterByName(name string) sdk.Plugin {
 	return nil
 }
 
-// upstream 返回代理转发时使用的上游代理; 没设或设成了本程序自己时返回 nil。
+// upstream 返回代理转发时使用的上游代理; 没设、没启用或设成了本程序自己时返回 nil。
 func (a *App) upstream() *url.URL {
-	u := parseProxy(a.cfg.get().UpstreamProxy)
+	u := parseProxy(a.cfg.get().upstream())
 	if u == nil || sameEndpoint(u.Host, a.addr) {
 		return nil
 	}
@@ -312,15 +350,9 @@ func parseProxy(raw string) *url.URL {
 	return u
 }
 
-// downloadClient 是下载文章图片用的客户端; 打开了「下载经由上游代理」时经由上游代理。
+// downloadClient 是下载文章图片用的客户端, 每个请求经不经上游代理与通用下载相同 (fetch.ProxyFor)。
 func (a *App) downloadClient() *http.Client {
-	tr := &http.Transport{Proxy: nil}
-	cfg := a.cfg.get()
-	if cfg.DownloadProxy {
-		if u := parseProxy(cfg.UpstreamProxy); u != nil {
-			tr.Proxy = http.ProxyURL(u)
-		}
-	}
+	tr := &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) { return fetch.ProxyFor(r.URL.String()), nil }}
 	return &http.Client{Transport: tr, Timeout: 2 * time.Minute}
 }
 
@@ -371,10 +403,13 @@ func (a *App) onSend(adapter, t string, data interface{}) {
 		if m.Id == "" {
 			m.Id, _ = gonanoid.New()
 		}
-		// 打开过的文章是用户看过的; 图集只有在 galleryViewed 时才算看过 (推荐流会预载图集)。
-		played := m.Played || t == "galleryViewed" ||
-			(m.Classify == "article" && m.OtherData["media_kind"] != "gallery")
-		a.store.add(m, played)
+		// 看没看过由报出条目的适配器判断 (MediaInfo.Played), 这里不再推测。
+		// 用户刚浏览的图集移到列表最前面, 标为「刚浏览」。
+		if t == "galleryViewed" {
+			a.store.view(m)
+			return
+		}
+		a.store.add(m, m.Played)
 	case "videoPlayed":
 		switch v := data.(type) {
 		case map[string]string:
@@ -444,13 +479,16 @@ func (a *App) startSave(id string) error {
 
 		var pmu sync.Mutex
 		var last time.Time
+		var lastKind string
 		progress := func(s string) {
 			pmu.Lock()
 			defer pmu.Unlock()
-			if time.Since(last) < 300*time.Millisecond {
+			// 只跳过频繁的同类进度 (百分比、MB 数); 换到下一步 (解密中、转码中) 时立即显示。
+			kind := progressKind(s)
+			if kind == lastKind && time.Since(last) < 300*time.Millisecond {
 				return
 			}
-			last = time.Now()
+			last, lastKind = time.Now(), kind
 			a.store.update(id, func(e *entry) { e.Progress = s })
 		}
 		p, err := a.saveEntry(ctx, e.Media, dir, progress)
@@ -493,15 +531,17 @@ func (a *App) cancelSave(id string) {
 	}
 }
 
-func (a *App) refreshTrust() {
+// refreshTrust 重新检查根证书是否被信任, 返回检查结果。
+func (a *App) refreshTrust() bool {
 	ok := a.ca.trusted()
 	a.mu.Lock()
 	a.trusted = ok
 	a.mu.Unlock()
 	a.store.publish(event{Type: "state"})
+	return ok
 }
 
-// watchReleases 每 12 小时查一次发布页, 有新版本时在界面上提示。
+// watchReleases 每 24 小时查一次发布页, 有新版本时在界面上提示, 不自动安装。
 func (a *App) watchReleases() {
 	for {
 		rel, err := update.Latest(a.ctx, fetch.ExternalClient(30*time.Second))
@@ -514,7 +554,7 @@ func (a *App) watchReleases() {
 		select {
 		case <-a.ctx.Done():
 			return
-		case <-time.After(12 * time.Hour):
+		case <-time.After(24 * time.Hour):
 		}
 	}
 }

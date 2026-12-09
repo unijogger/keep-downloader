@@ -40,6 +40,7 @@ func (s *Plugin) Describe(args *DescribeArgs, reply *DescribeReply) error {
 		if a.Category() == sdk.CategoryGeneric {
 			info.Category = "generic"
 		}
+		_, info.Fetch = a.(sdk.Fetcher)
 		reply.Plugins = append(reply.Plugins, info)
 	}
 	return nil

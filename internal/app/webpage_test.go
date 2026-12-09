@@ -280,3 +280,34 @@ func TestWebpageThroughProxy(t *testing.T) {
 		t.Errorf("metadata: %s", raw)
 	}
 }
+
+// 「网页宽松」打开时, 2 KB 以上、结构不像文章的网页也提取正文; 关着时保持原来的判断。
+func TestWebpageRelaxed(t *testing.T) {
+	para := strings.Repeat("夜里值班的时候，窗外下着小雨，走廊的灯一盏一盏亮到天明，记下这一晚发生的几件小事。", 9)
+	page := []byte(`<!doctype html><html><head><meta charset="utf-8"><title>值班手记</title></head><body>
+<div class="nav">首页</div><div id="main"><h1>值班手记</h1><div class="text">` + para + `</div><div class="text">` + para + `</div></div></body></html>`)
+	if len(page) < 2000 || looksLikeArticle(page, false) || !looksLikeArticle(page, true) {
+		t.Fatalf("page of %d bytes: strict %v, relaxed %v", len(page), looksLikeArticle(page, false), looksLikeArticle(page, true))
+	}
+	if looksLikeArticle(bytes.Repeat([]byte("x"), 1999), true) {
+		t.Error("pages under 2 KB should still be skipped")
+	}
+
+	relax := false
+	p := newWebpagePlugin()
+	p.relax = func() bool { return relax }
+	wb, bridge := newWebpageBridge()
+	p.SetBridge(bridge)
+	p.OnResponse(documentResponse("https://notes.example.com/1", "text/html; charset=utf-8", page, nil), nil)
+	select {
+	case m := <-wb.sent:
+		t.Fatalf("listed %q with the strict check", m.Url)
+	case <-time.After(300 * time.Millisecond):
+	}
+	relax = true
+	p.OnResponse(documentResponse("https://notes.example.com/2", "text/html; charset=utf-8", page, nil), nil)
+	m, ok := wb.next(t)
+	if !ok || m.Title != "值班手记" || !m.Played {
+		t.Fatalf("relaxed page not listed: %v %+v", ok, m)
+	}
+}

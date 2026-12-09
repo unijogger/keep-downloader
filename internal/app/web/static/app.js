@@ -61,6 +61,7 @@
     search: '<circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.5 3.5"/>',
     check: '<path d="m3.25 8.5 3 3 6.5-7"/>',
     alert: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v3.75"/><circle cx="8" cy="11" r=".5" fill="currentColor"/>',
+    link: '<path d="M6.9 9.1a2.6 2.6 0 0 0 3.68 0l2.12-2.12a2.6 2.6 0 0 0-3.68-3.68l-.88.88"/><path d="M9.1 6.9a2.6 2.6 0 0 0-3.68 0L3.3 9.02a2.6 2.6 0 0 0 3.68 3.68l.88-.88"/>',
   };
 
   const state = {
@@ -72,7 +73,8 @@
     kind: 'all',
     source: '', // 按来源筛选, 空表示不筛
     sourcesOpen: false, // 来源多时, 是否已展开全部
-    scope: 'seen',
+    scope: 'seen', // seen: 看过的; all: 全部; unseen: 没看过
+    foundSort: 'time', // 可下载的排序: time、name、size、kind、source
     query: '',
     since: 0, // 代理开启的时间 (毫秒)
     busy: '', // 正在开启或关闭代理时, 按钮上显示的文字
@@ -151,10 +153,31 @@
     else window.open(url, '_blank', 'noopener');
   }
 
+  // titleOf 是条目的标题: 平台给的标题、说明文字的第一行、地址里的文件名, 都没有时写「无标题」。
+  // 与服务端的 entryTitle 同一套先后。
   function titleOf(m) {
     if (m.Title && m.Title.trim()) return m.Title.trim();
     const first = (m.Description || '').trim().split('\n')[0].trim();
-    return first || t('untitled');
+    return first || urlName(m.Url) || urlName(m.CanonicalURL) || t('untitled');
+  }
+
+  // urlName 是地址路径的最后一段, 已解码。
+  function urlName(raw) {
+    try {
+      const last = new URL(raw).pathname.split('/').filter(Boolean).pop() || '';
+      try {
+        return decodeURIComponent(last).trim();
+      } catch {
+        return last;
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  // linkOf 是条目的地址: 稳定的分享链接, 没有时用下载用的地址。
+  function linkOf(m) {
+    return m.CanonicalURL || m.Url || '';
   }
 
   // sourceName 是来源的显示名: 认得的平台按当前语言, 网站的域名原样。
@@ -188,6 +211,38 @@
     const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
     const mm = h ? String(m).padStart(2, '0') : String(m);
     return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+  }
+
+  // fileSize 按 B、KB、MB、GB 写出大小。
+  function fileSize(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let n = bytes, i = 0;
+    while (n >= 1024 && i < units.length - 1) {
+      n /= 1024;
+      i++;
+    }
+    const digits = i === 0 || n >= 100 ? 0 : 1;
+    return n.toFixed(digits) + ' ' + units[i];
+  }
+
+  // extTag 是扩展名的标签: 去掉点, 转成大写。
+  function extTag(suffix) {
+    return (suffix || '').replace(/^\./, '').toUpperCase();
+  }
+
+  // addedAt 是条目报出的时间 (毫秒)。服务端给的时间带纳秒, 只留到毫秒再解析, 各家内核都认得。
+  function addedAt(it) {
+    const ms = Date.parse(String(it.added || '').replace(/(\.\d{3})\d+/, '$1'));
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+
+  function clock(ms) {
+    const d = new Date(ms);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function fullTime(ms) {
+    return new Date(ms).toLocaleString(locale(), lang === 'en' ? {} : { hour12: false });
   }
 
   // shortDate 是列表里的下载时间: 今天、昨天带时刻, 更早的只写日期。
@@ -263,6 +318,8 @@
     $('app').classList.toggle('proxy-on', s.capturing);
     $('deckLabel').textContent = t(s.capturing ? 'proxyOn' : 'proxyOff');
     setProxyButton($('proxyBtn'));
+    renderAutoSkip(s);
+    renderWeChatNote(s);
     $('timecode').hidden = !s.capturing;
     clearInterval(ticker);
     if (s.capturing) {
@@ -275,6 +332,24 @@
     for (const b of document.querySelectorAll('[data-view]')) b.title = mod + keys[b.dataset.view];
     $('updateBtn').hidden = !s.update;
     if (s.update) $('updateVersion').textContent = s.update.version;
+  }
+
+  // renderAutoSkip 在侧栏说明启动时为什么没有自动开启代理; 代理开着或用户自己开关过后不显示。
+  function renderAutoSkip(s) {
+    const skip = s.auto_skip;
+    $('deckNote').hidden = !skip;
+    if (skip) $('deckNote').textContent = t('autoSkip.' + (skip.reason === 'untrusted' || skip.reason === 'other' ? skip.reason : 'error'), skip.detail || '');
+  }
+
+  // renderWeChatNote 在侧栏说明改了微信的设置、要重启微信, 或者没改成的原因。
+  // 与代理开没开无关, 用户关掉或程序退出前一直显示。
+  function renderWeChatNote(s) {
+    const note = s.wechat_note;
+    $('wechatNote').hidden = !note;
+    if (!note) return;
+    const failed = note.kind === 'failed';
+    $('wechatNote').classList.toggle('failed', failed);
+    $('wechatNoteText').textContent = failed ? t('wechatNote.failed', note.detail || '') : t('wechatNote.changed');
   }
 
   function renderTimecode() {
@@ -528,6 +603,15 @@
           }),
         };
       }
+      if (state.scope === 'unseen' && !all.some(inScope)) {
+        return {
+          key: 'allOpened',
+          build: () => emptyState({
+            glyph: 'check', title: t('allOpened'),
+            actions: [button(t('viewAll'), () => setScope('all'))],
+          }),
+        };
+      }
       return filterEmpty(false);
     }
     if (!state.app.capturing) {
@@ -565,15 +649,17 @@
     return state.order.map((id) => state.items.get(id));
   }
 
+  // inScope 按范围筛: 看过的、全部、没看过。看没看过由报出条目的适配器判断。
   function inScope(it) {
-    return state.scope === 'all' || it.played;
+    if (state.scope === 'all') return true;
+    return state.scope === 'unseen' ? !it.played : it.played;
   }
 
   function matches(it) {
     const m = it.media;
     if (state.kind !== 'all' && kindOf(m) !== state.kind) return false;
     if (state.source && foundSource(m) !== state.source) return false;
-    return matchesQuery(titleOf(m), m.Author || '', sourceName(foundSource(m)));
+    return matchesQuery(titleOf(m), m.Author || '', sourceName(foundSource(m)), m.Url || '', m.CanonicalURL || '');
   }
 
   // canSave 表示条目可以勾选来下载: 还没下载, 或上次下载失败。
@@ -581,21 +667,38 @@
     return it.state === '' || it.state === 'error';
   }
 
+  // 可下载的排序。时间就是列表本来的先后 (新的在前, 刚浏览的图集在最前); 其余排序相同的
+  // 条目仍按时间, 因为数组的 sort 是稳定的。
+  const FOUND_SORTS = {
+    name: (a, b) => titleOf(a.media).localeCompare(titleOf(b.media), locale()),
+    size: (a, b) => (b.media.Size || 0) - (a.media.Size || 0),
+    kind: (a, b) => kindRank(a.media) - kindRank(b.media),
+    source: (a, b) => sourceName(foundSource(a.media)).localeCompare(sourceName(foundSource(b.media)), locale()),
+  };
+
+  function kindRank(m) {
+    const i = KINDS.indexOf(kindOf(m));
+    return i < 0 ? KINDS.length : i;
+  }
+
   function shownFound() {
-    return foundItems().filter(inScope).filter(matches);
+    const shown = foundItems().filter(inScope).filter(matches);
+    const cmp = FOUND_SORTS[state.foundSort];
+    return cmp ? shown.sort(cmp) : shown;
   }
 
   function renderFound() {
     const all = foundItems();
-    const shown = all.filter(inScope).filter(matches);
+    const shown = shownFound();
     // 勾选只留在看得见、还能下载的条目上: 筛选后看不见的不会被一起下载。
     const pickable = shown.filter(canSave).map((it) => it.media.Id);
     const keep = new Set(pickable);
     for (const id of state.selected) if (!keep.has(id)) state.selected.delete(id);
     renderPickHead(pickable.length);
     $('viewCount').textContent = shown.length ? String(shown.length) : '';
-    // 列表完全是空的时候, 范围、勾选和清空都没有用处, 整条收起来。
-    $('foundHead').hidden = all.length === 0;
+    // 列表完全是空的时候, 范围、勾选、排序和清空都没有用处, 收起来; 两个开关仍在, 可以先打开再浏览。
+    $('foundHead').classList.toggle('bare', all.length === 0);
+    renderListSwitches();
 
     const list = $('list');
     if (!shown.length) {
@@ -630,6 +733,8 @@
     all.checked = n > 0 && n === pickable;
     all.indeterminate = n > 0 && n < pickable;
     $('pickActions').hidden = n === 0;
+    // 勾选时右边的开关、排序与清空让出位置给「下载 N 条」。
+    $('foundHead').classList.toggle('picking', n > 0);
     $('pickCount').textContent = t('selected', n);
     $('downloadSelected').replaceChildren(icon('download'), t('downloadN', n));
   }
@@ -637,7 +742,13 @@
   function rowKey(it) {
     const m = it.media;
     return [it.state, it.queued, it.progress, it.error, it.path, m.Title, m.Description, m.Author,
-      m.Duration, m.CoverUrl, kindOf(m), foundSource(m)].join('\u0001');
+      m.Duration, m.CoverUrl, kindOf(m), foundSource(m), m.Size, m.Suffix, m.Url, m.CanonicalURL, it.added,
+      it.just_viewed, it.preview, state.scope === 'all' ? it.played : ''].join('\u0001');
+  }
+
+  // thumbKey 变了才重建封面: 封面地址, 或者有没有截下的图片。
+  function thumbKey(it) {
+    return (it.media.CoverUrl || '') + '\u0001' + (it.preview ? 1 : 0);
   }
 
   function row(it) {
@@ -648,10 +759,10 @@
     if (old && old.key === key) {
       node = old.node;
     } else {
-      const thumb = old && old.cover === it.media.CoverUrl ? old.thumb : buildThumb(it.media);
+      const thumb = old && old.cover === thumbKey(it) ? old.thumb : buildThumb(it);
       node = buildRow(it, thumb);
       if (old && old.node.parentNode) old.node.replaceWith(node);
-      rows.set(id, { key, node, thumb, cover: it.media.CoverUrl });
+      rows.set(id, { key, node, thumb, cover: thumbKey(it) });
     }
     const picked = state.selected.has(id);
     node.classList.toggle('selected', picked);
@@ -665,25 +776,56 @@
     return node;
   }
 
-  // buildThumb 是条目左边的一块。有封面就放封面; 没有封面或加载不出来时 (文章多半没有),
-  // 同样大小的一块写上类型和来自哪个网站, 行仍然对齐。
-  function buildThumb(m) {
+  // buildThumb 是条目左边的一块。有封面就放封面, 资源捕获截下的图片用截下的那张; 都没有或加载
+  // 不出来时 (文章多半没有), 同样大小的一块写上类型和来自哪个网站, 行仍然对齐。
+  // 截下的图片点一下放大预览。
+  function buildThumb(it) {
+    const m = it.media;
     const kind = kindOf(m);
     const box = el('div', { class: 'thumb' });
     const dur = m.Duration > 0 ? [el('span', { class: 'thumb-dur', text: duration(m.Duration) })] : [];
     const asTile = () => {
       box.className = 'thumb tile';
+      for (const a of ['role', 'tabindex', 'aria-label']) box.removeAttribute(a);
+      box.onclick = box.onkeydown = null;
       box.replaceChildren(icon(isKind(kind) ? kind : 'file'),
         el('span', { class: 'tile-site', text: sourceName(foundSource(m)) || kindName(kind) }), ...dur);
     };
-    if (/^https?:\/\//i.test(m.CoverUrl || '')) {
-      const img = el('img', { src: m.CoverUrl, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+    const cover = /^https?:\/\//i.test(m.CoverUrl || '') ? m.CoverUrl : '';
+    const src = cover || (it.preview ? previewURL(m.Id) : '');
+    if (src) {
+      const img = el('img', { src, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
       img.addEventListener('error', asTile, { once: true });
       box.append(img, ...dur);
+      if (!cover) {
+        const title = titleOf(m);
+        box.classList.add('zoom');
+        box.setAttribute('role', 'button');
+        box.setAttribute('tabindex', '0');
+        box.setAttribute('aria-label', t('enlarge', title));
+        box.onclick = () => openPreview(m.Id, title);
+        box.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openPreview(m.Id, title);
+          }
+        };
+      }
     } else {
       asTile();
     }
     return box;
+  }
+
+  function previewURL(id) {
+    return '/api/items/' + encodeURIComponent(id) + '/preview';
+  }
+
+  // openPreview 在窗口中间放大显示截下的图片; 点一下或按 Esc 关闭。
+  function openPreview(id, title) {
+    $('lightboxImg').src = previewURL(id);
+    $('lightboxImg').alt = title;
+    $('lightbox').showModal();
   }
 
   function buildRow(it, thumb) {
@@ -691,11 +833,21 @@
     const id = m.Id;
     const title = titleOf(m);
     const excerpt = excerptOf(m, title);
+    const link = linkOf(m);
+    const added = addedAt(it);
+    // 信息行: 类型、扩展名、来源、作者、大小、报出的时刻; 范围是「全部」时再标出看没看过。
     const meta = el('div', { class: 'item-meta' },
       el('span', { class: 'kind-tag', text: kindName(kindOf(m)) }),
+      extTag(m.Suffix) && el('span', { class: 'ext-tag', text: extTag(m.Suffix) }),
       sourceName(foundSource(m)) && el('span', { text: sourceName(foundSource(m)) }),
-      m.Author && el('span', { text: m.Author }));
-    const main = el('div', { class: 'item-main' }, el('div', { class: 'item-title', title, text: title }),
+      m.Author && el('span', { text: m.Author }),
+      m.Size > 0 && el('span', { class: 'num', text: fileSize(m.Size) }),
+      added > 0 && el('span', { class: 'num', title: fullTime(added), text: clock(added) }),
+      state.scope === 'all' && el('span', { class: it.played ? 'seen-mark' : 'unseen-mark', text: t(it.played ? 'seenMark' : 'unseenMark') }));
+    // 标题悬停时显示完整标题与地址。
+    const titleRow = el('div', { class: 'item-title', title: link ? title + '\n' + link : title },
+      it.just_viewed && el('span', { class: 'just-viewed', text: t('justViewed') }), title);
+    const main = el('div', { class: 'item-main' }, titleRow,
       excerpt && el('div', { class: 'item-excerpt', title: excerpt, text: excerpt }), meta);
     if (it.state === 'saving' && !it.queued) {
       const pct = /^(\d{1,3})%$/.exec(it.progress || '');
@@ -713,6 +865,13 @@
   function actions(it) {
     const id = it.media.Id;
     const box = el('div', { class: 'item-actions' });
+    const link = linkOf(it.media);
+    if (link) {
+      box.append(el('button', {
+        class: 'btn ghost small icon-only copy-link', type: 'button', title: t('copyLink'), 'aria-label': t('copyLink'),
+        onclick: () => copyLink(link),
+      }, icon('link')));
+    }
     if (it.state === 'saving') {
       box.append(el('span', { class: 'progress-text', text: it.queued ? t('queued') : (it.progress || t('preparing')) }),
         button(t('cancel'), () => act('/api/items/cancel', id), 'ghost'));
@@ -731,6 +890,28 @@
       await api(path, { id });
     } catch (e) {
       toast(e.message);
+    }
+  }
+
+  // copyLink 把条目的地址放进剪贴板。窗口里用 Wails 的剪贴板, 浏览器里用网页的剪贴板接口。
+  async function copyLink(link) {
+    try {
+      if (window.runtime && window.runtime.ClipboardSetText) {
+        if (!(await window.runtime.ClipboardSetText(link))) throw new Error('clipboard');
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(link);
+      } else {
+        const area = el('textarea', { readonly: true, class: 'offscreen' });
+        area.value = link;
+        document.body.append(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        area.remove();
+        if (!ok) throw new Error('clipboard');
+      }
+      toast(t('linkCopied'));
+    } catch {
+      toast(t('copyFailed'));
     }
   }
 
@@ -768,7 +949,9 @@
     const ids = shownFound().map((it) => it.media.Id).filter((id) => state.selected.has(id));
     clearPick();
     try {
-      await api('/api/items/save-many', { ids });
+      const r = await api('/api/items/save-many', { ids });
+      // 告诉用户开始了几条、跳过了几条 (勾选后才下载完或开始下载的)。
+      if (r.started || r.skipped) toast(t('batchStarted', r.started || 0, r.skipped || 0));
     } catch (e) {
       toast(e.message);
     }
@@ -816,7 +999,7 @@
     const lib = state.library;
     const items = lib.items.filter((x) => (state.kind === 'all' || x.kind === state.kind)
       && (!state.source || x.source === state.source)
-      && matchesQuery(x.title, x.author || '', sourceName(x.source), x.file));
+      && matchesQuery(x.title, x.author || '', sourceName(x.source), x.file, x.url || ''));
     const { key, desc } = state.sort;
     const s = SORTS[key];
     const cmp = s.text
@@ -941,6 +1124,7 @@
     fill($('upstream'), cfg.upstream_proxy || '');
     $('downloadProxy').checked = !!cfg.download_proxy;
     if ($('language') !== active) $('language').value = cfg.lang || '';
+    renderMoreSettings(s, fill);
     renderPlugins();
     $('certStatus').replaceChildren(s.trusted
       ? el('span', { class: 'cert-ok' }, icon('check'), t('certTrusted'))
@@ -949,7 +1133,28 @@
     $('aboutVersion').textContent = s.version === 'dev' ? t('devBuild') : 'v' + s.version;
     $('aboutUpdate').hidden = !s.update;
     if (s.update) $('aboutUpdate').textContent = t('downloadVersion', s.update.version);
-    $('aboutAddr').textContent = s.addr;
+    $('aboutAddr').textContent = s.listen && s.listen !== s.addr ? t('addrListening', s.addr, s.listen) : s.addr;
+  }
+
+  // renderMoreSettings 填写启动时开启代理、上游代理的开关、下载选项、监听地址与解密规则。
+  function renderMoreSettings(s, fill) {
+    const cfg = s.settings;
+    $('autoCapture').checked = !!cfg.auto_capture;
+    $('upstreamOn').checked = !!cfg.upstream_enabled;
+    fill($('filenameLen'), String(cfg.filename_len || 80));
+    $('filenameTime').checked = !!cfg.filename_time;
+    $('transcodeHevc').checked = !!cfg.transcode_hevc;
+    fill($('segments'), String(cfg.segments || 4));
+    fill($('userAgent'), cfg.user_agent || '');
+    fill($('useHeaders'), cfg.use_headers || '');
+    fill($('listenHost'), cfg.listen_host || '');
+    fill($('listenPort'), String(cfg.port || ''));
+    fill($('mitmRules'), cfg.mitm_rules || '');
+    $('restartNote').hidden = !s.restart_needed;
+    if (s.restart_needed) {
+      const host = cfg.listen_host.includes(':') ? '[' + cfg.listen_host + ']' : cfg.listen_host;
+      $('restartNote').textContent = t('restartNote', host + ':' + cfg.port);
+    }
   }
 
   // renderPlugins 列出专用插件与各自能下载的内容。没有翻译的插件用程序报的名称。
@@ -967,19 +1172,10 @@
     }));
   }
 
-  // saveSettings 保存一项设置。接口要整份设置, 其余各项按现在的值一起发。
+  // saveSettings 保存一项设置。接口只改给出的项, 其余保持原样。
   async function saveSettings(patch, input, errId) {
-    const cfg = state.app.settings;
-    const body = {
-      save_dir: cfg.save_dir || '',
-      upstream_proxy: cfg.upstream_proxy || '',
-      download_proxy: !!cfg.download_proxy,
-      quality: cfg.quality || 0,
-      lang: cfg.lang || '',
-      ...patch,
-    };
     try {
-      const s = await api('/api/settings', body);
+      const s = await api('/api/settings', patch);
       if (input) input.removeAttribute('aria-invalid');
       if (errId) $(errId).textContent = '';
       applyState(s);
@@ -989,6 +1185,30 @@
       else toast(e.message);
       render();
     }
+  }
+
+  // bindMoreSettings 绑定 renderMoreSettings 填写的那些设置。数字框写的不是整数时原样交给服务端, 由它报错。
+  function bindMoreSettings() {
+    const num = (id) => {
+      const v = $(id).value.trim();
+      return /^\d+$/.test(v) ? Number(v) : -1;
+    };
+    const onChange = (id, patch, errId) => $(id).addEventListener('change', () => saveSettings(patch(), errId ? $(id) : null, errId));
+    onChange('autoCapture', () => ({ auto_capture: $('autoCapture').checked }));
+    onChange('upstreamOn', () => ({ upstream_enabled: $('upstreamOn').checked }));
+    onChange('filenameLen', () => ({ filename_len: num('filenameLen') }), 'filenameLenErr');
+    onChange('filenameTime', () => ({ filename_time: $('filenameTime').checked }));
+    onChange('transcodeHevc', () => ({ transcode_hevc: $('transcodeHevc').checked }));
+    onChange('segments', () => ({ segments: num('segments') }), 'segmentsErr');
+    onChange('userAgent', () => ({ user_agent: $('userAgent').value }), 'userAgentErr');
+    onChange('useHeaders', () => ({ use_headers: $('useHeaders').value }), 'useHeadersErr');
+    onChange('listenHost', () => ({ listen_host: $('listenHost').value }), 'listenHostErr');
+    onChange('listenPort', () => ({ port: num('listenPort') }), 'listenPortErr');
+    onChange('mitmRules', () => ({ mitm_rules: $('mitmRules').value }), 'mitmRulesErr');
+    $('mitmReset').addEventListener('click', () => {
+      $('mitmRules').value = state.app.default_mitm_rules;
+      saveSettings({ mitm_rules: $('mitmRules').value }, $('mitmRules'), 'mitmRulesErr');
+    });
   }
 
   // setLang 换界面语言: 页面里写死的文字换一遍, 缓存的行与说明作废, 整页重新绘制。
@@ -1037,6 +1257,34 @@
     render();
   }
 
+  // ---- 「可下载」列表上方的开关与排序 ----
+
+  // renderListSwitches 让资源捕获与网页宽松两个开关与程序的状态一致。
+  function renderListSwitches() {
+    const s = state.app;
+    if (!s) return;
+    $('resourceCapture').checked = !!s.resource_capture;
+    $('relaxWebpage').checked = !!(s.settings && s.settings.relax_webpage);
+  }
+
+  // setListSwitch 打开或关闭一个开关; 失败时拨回原处。
+  async function setListSwitch(path, input, onText, offText) {
+    const on = input.checked;
+    try {
+      applyState(await api(path, { on }));
+      const text = on ? onText : offText;
+      if (text) toast(text);
+    } catch (e) {
+      input.checked = !on;
+      toast(e.message);
+    }
+  }
+
+  function setFoundSort(sort) {
+    state.foundSort = sort;
+    render();
+  }
+
   function setKind(kind) {
     state.kind = kind;
     for (const b of document.querySelectorAll('[data-kind]')) {
@@ -1069,11 +1317,15 @@
   // ---- 实时更新 ----
 
   function onEvent(ev) {
-    if (ev.type === 'entry') {
+    if (ev.type === 'entry' || ev.type === 'viewed') {
       const id = ev.data.media.Id;
       const prev = state.items.get(id);
       if (!prev) {
         state.order.unshift(id);
+        state.fresh.add(id);
+      } else if (ev.type === 'viewed') {
+        // 刚浏览的图集移到最前面, 与服务端列表的先后一致。
+        state.order = [id, ...state.order.filter((x) => x !== id)];
         state.fresh.add(id);
       }
       state.items.set(id, ev.data);
@@ -1114,6 +1366,7 @@
   const openUpdate = () => state.app && state.app.update && openURL(state.app.update.page);
 
   $('proxyBtn').addEventListener('click', toggleProxy);
+  $('wechatNoteClose').addEventListener('click', () => api('/api/wechat-note/dismiss', {}).then(applyState).catch((e) => toast(e.message)));
   $('bannerInstall').addEventListener('click', installCert);
   $('bannerCheck').addEventListener('click', checkCert);
   $('certInstall').addEventListener('click', installCert);
@@ -1125,16 +1378,28 @@
   $('updateBtn').addEventListener('click', openUpdate);
   $('aboutUpdate').addEventListener('click', openUpdate);
   $('saveDir').addEventListener('change', () => saveSettings({ save_dir: $('saveDir').value }, $('saveDir'), 'saveDirErr'));
-  $('upstream').addEventListener('change', () => saveSettings({ upstream_proxy: $('upstream').value }, $('upstream'), 'upstreamErr'));
+  // 第一次填上游代理地址时顺带启用它: 与没有「启用」这一项时一样, 填了就用。
+  $('upstream').addEventListener('change', () => {
+    const v = $('upstream').value, cfg = state.app.settings;
+    const turnOn = !cfg.upstream_proxy && v.trim() !== '' && !cfg.upstream_enabled;
+    saveSettings(turnOn ? { upstream_proxy: v, upstream_enabled: true } : { upstream_proxy: v }, $('upstream'), 'upstreamErr');
+  });
   $('quality').addEventListener('change', () => saveSettings({ quality: Number($('quality').value) }));
   $('language').addEventListener('change', () => saveSettings({ lang: $('language').value }));
   $('projectLink').addEventListener('click', () => openURL($('projectLink').dataset.url));
   $('downloadProxy').addEventListener('change', () => saveSettings({ download_proxy: $('downloadProxy').checked }));
+  bindMoreSettings();
   $('clearBtn').addEventListener('click', async () => {
     if (await ask(t('clearList'), t('clearListText'), t('clear'))) {
       api('/api/items/clear', {}).catch((e) => toast(e.message));
     }
   });
+  $('resourceCapture').addEventListener('change', (e) =>
+    setListSwitch('/api/resource-capture', e.target, t('resourceCaptureOn'), t('resourceCaptureOff')));
+  $('relaxWebpage').addEventListener('change', (e) => setListSwitch('/api/relax-webpage', e.target, t('relaxWebpageOn'), ''));
+  $('foundSort').addEventListener('change', (e) => setFoundSort(e.target.value));
+  $('lightbox').addEventListener('click', () => $('lightbox').close());
+  $('lightbox').addEventListener('close', () => $('lightboxImg').removeAttribute('src'));
   $('pickAll').addEventListener('click', pickAll);
   $('downloadSelected').addEventListener('click', downloadSelected);
   $('clearPick').addEventListener('click', clearPick);
@@ -1161,7 +1426,7 @@
     || (t.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes(t.type)));
 
   document.addEventListener('keydown', (e) => {
-    if ($('confirm').open) return;
+    if ($('confirm').open || $('lightbox').open) return;
     if (e.key === 'Escape' && state.selected.size) {
       clearPick();
       return;

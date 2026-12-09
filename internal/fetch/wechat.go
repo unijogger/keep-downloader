@@ -43,7 +43,7 @@ func FetchWxVideo(ctx context.Context, rawURL, formats, decodeKey string, header
 	u := WxVideoURL(rawURL, formats, quality())
 	final, err := Download(ctx, u, path, Options{
 		Headers: headers,
-		Proxy:   genericProxyURL(),
+		Proxy:   ProxyFor(u),
 		Progress: func(done, total int64) {
 			if progress != nil && total > 0 {
 				progress(fmt.Sprintf("%d%%", done*100/total))

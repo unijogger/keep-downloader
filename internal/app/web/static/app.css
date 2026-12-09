@@ -467,7 +467,57 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 
 .pick-actions { display: inline-flex; align-items: center; gap: 8px; }
 .pick-count { margin-right: 2px; font-size: 12.5px; color: var(--ink-2); }
-#clearBtn { margin-left: auto; }
+/* ---- 可下载列表: 右边的开关、排序与清空, 条目信息行, 截下的图片的预览 ---- */
+
+/* 窄窗口或英文时放不下就换行, 一行时高度不变。 */
+#foundHead { flex-wrap: wrap; row-gap: 8px; height: auto; min-height: 52px; padding-top: 11px; padding-bottom: 11px; }
+#foundHead.bare .if-items { display: none; }
+#foundHead.picking .head-tools { display: none; }
+
+.head-tools { display: inline-flex; align-items: center; gap: 14px; margin-left: auto; }
+
+.list-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.list-switch .switch { width: 28px; height: 16px; }
+.list-switch .switch span::after { width: 12px; height: 12px; }
+.list-switch .switch input:checked + span::after { transform: translateX(12px); }
+
+select.small { height: 26px; min-width: 0; padding: 0 26px 0 9px; font-size: 12.5px; background-position: right 7px center; }
+
+.ext-tag { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--ink-2); }
+.seen-mark { color: var(--accent-ink); }
+.unseen-mark { color: var(--muted); }
+
+.just-viewed {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.btn.icon-only { width: 26px; padding: 0; }
+.thumb.zoom { cursor: zoom-in; }
+
+.lightbox {
+  max-width: calc(100vw - 64px);
+  max-height: calc(100vh - 64px);
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  cursor: zoom-out;
+}
+
+.lightbox::backdrop { background: rgba(10, 14, 13, 0.72); }
+.lightbox img { display: block; max-width: calc(100vw - 64px); max-height: calc(100vh - 64px); object-fit: contain; }
+
+.offscreen { position: fixed; top: 0; left: -9999px; opacity: 0; }
 
 /* ---- 可下载 ---- */
 
@@ -849,6 +899,41 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--danger); }
 .switch input:checked + span { background: var(--accent); }
 .switch input:checked + span::after { transform: translateX(14px); }
 .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 启动时没有自动开启代理的说明、数字框、上游代理旁的「启用」、多行的解密规则、重启后生效的提示。 */
+.deck-note { margin: 9px 2px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+
+input[type="number"], textarea {
+  min-width: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--ink);
+  font: inherit;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+input[type="number"] { width: 96px; height: 32px; padding: 0 10px; font-variant-numeric: tabular-nums; }
+textarea { width: 100%; padding: 8px 10px; font: 12.5px/1.6 var(--mono); resize: vertical; }
+input[type="number"]:focus, textarea:focus { outline: none; box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+textarea[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--danger); }
+
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+
+.setting.stacked { grid-template-columns: minmax(0, 1fr); }
+.setting.stacked .setting-control { justify-content: flex-start; }
+.setting.stacked .setting-hint { max-width: 72ch; line-height: 1.6; }
+
+.setting-note { margin: 0; padding: 0 18px 12px; font-size: 12.5px; color: var(--accent-ink); }
+
+/* 检查微信设置后侧栏的说明: 文字右边是关闭按钮; 没改成时用红色。 */
+.wechat-note { display: flex; align-items: flex-start; gap: 2px; color: var(--ink-2); }
+.wechat-note > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wechat-note.failed { color: var(--danger); }
+.wechat-note .btn.icon-only { width: 20px; height: 20px; margin: -1px -4px 0 0; flex: none; }
+.wechat-note .btn .icon { width: 12px; height: 12px; }
 
 /* ---- 提示 ---- */
 

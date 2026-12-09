@@ -16,7 +16,8 @@ func TestLinuxTrustAfterNSSImport(t *testing.T) {
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
 	_ = os.WriteFile(pemFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.ca.cert.Raw}), 0o644)
 	certutil := fakeCertutil(t, nssHeader+caCommonName+"   C,,\n", pemFile)
-	t.Setenv("PATH", filepath.Dir(certutil))
+	// 假 certutil 是 shell 脚本, 要靠 PATH 找到 cat: 放在系统 PATH 前面, 不能只留它一个目录。
+	t.Setenv("PATH", filepath.Dir(certutil)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 	if !a.ca.trusted() {
 		t.Fatal("not trusted after importing into NSS")

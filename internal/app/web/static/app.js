@@ -1389,10 +1389,9 @@
   $('projectLink').addEventListener('click', () => openURL($('projectLink').dataset.url));
   $('downloadProxy').addEventListener('change', () => saveSettings({ download_proxy: $('downloadProxy').checked }));
   bindMoreSettings();
-  $('clearBtn').addEventListener('click', async () => {
-    if (await ask(t('clearList'), t('clearListText'), t('clear'))) {
-      api('/api/items/clear', {}).catch((e) => toast(e.message));
-    }
+  // 清空只移除列表里的条目，已下载的文件不受影响，重新打开网页内容会再出现，所以不再先问一句。
+  $('clearBtn').addEventListener('click', () => {
+    api('/api/items/clear', {}).catch((e) => toast(e.message));
   });
   $('resourceCapture').addEventListener('change', (e) =>
     setListSwitch('/api/resource-capture', e.target, t('resourceCaptureOn'), t('resourceCaptureOff')));

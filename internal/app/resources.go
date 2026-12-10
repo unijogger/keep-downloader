@@ -6,7 +6,7 @@ package app
 // 判断一个响应要不要列出:
 //  1. 是 GET 请求, 状态是 200 或 206。
 //  2. 专门适配器认领的请求 (它们的 Matches) 不看, 由各自的适配器处理; 适配器已经报出的地址
-//     (同一个去重标记) 不再列出。有适配器报出音视频的网站 (mediaSites), 音视频一律不看。
+//     (同一个去重标记) 不再列出。有适配器报出音视频的网站 (sdk.Info.MediaSites), 音视频一律不看。
 //     广告与追踪域名不看 (adBlocked)。
 //  3. 按 Content-Type 分类 (resourceTypes)。网页不看, 交给通用网页; 认不出的类型不看;
 //     application/octet-stream 按地址里的扩展名认。流媒体的分段 (.ts、.m4s) 不单独列出,
@@ -23,7 +23,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -38,6 +37,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -161,33 +161,29 @@ func classifyResource(contentType, urlPath string) (resourceType, bool) {
 	return t, true
 }
 
-// mediaSites 是由专门适配器报出音视频的网站, 连同它们的媒体 CDN。播放时浏览器用的地址常与适配器
-// 报出的不同 (换了 CDN 节点或编码), 按地址去重挡不住, 所以这些网站的音视频都不在这里列出。
-// 新增会报出音视频的适配器时把它的网站加进来。
-var mediaSites = []string{
-	"channels.weixin.qq.com", "video.qq.com", "douyin.com", "douyinvod.com", "bilibili.com", "bilivideo.com",
-	"xiaohongshu.com", "xhscdn.com", "youtube.com", "googlevideo.com", "music.163.com", "music.126.net", "vod.126.net",
-}
-
 type resourcePlugin struct {
-	bridge  *sdk.Bridge
-	claimed func(host, path string) bool // 由专门适配器认领的请求; nil 表示没有
-	store   *store                       // 截下的图片存在这里
-	client  func() *http.Client          // 保存 m3u8 时重新取播放列表
-	mu      sync.Mutex                   // 去重的检查与标记一起做, 同一地址的并发响应只列出一次
+	bridge     *sdk.Bridge
+	specific   []sdk.Plugin        // 专门的适配器; 它们认领的请求不看, 免得同一条内容列出两次
+	mediaSites []string            // 由专门适配器报出音视频的网站
+	store      *store              // 截下的图片存在这里
+	client     func() *http.Client // 保存 m3u8 时重新取播放列表
+	mu         sync.Mutex          // 去重的检查与标记一起做, 同一地址的并发响应只列出一次
 }
 
-func newResourcePlugin(claimed func(host, path string) bool, s *store, client func() *http.Client) *resourcePlugin {
-	return &resourcePlugin{claimed: claimed, store: s, client: client}
+func newResourcePlugin(specific []sdk.Plugin, s *store, client func() *http.Client) *resourcePlugin {
+	p := &resourcePlugin{specific: specific, store: s, client: client}
+	for _, a := range specific {
+		p.mediaSites = append(p.mediaSites, a.Info().MediaSites...)
+	}
+	return p
 }
 
-func (p *resourcePlugin) Name() string            { return resourcesName }
-func (p *resourcePlugin) Title() string           { return lang.T("其它资源", "Other resources") }
-func (p *resourcePlugin) Category() sdk.Category  { return sdk.CategoryGeneric }
+func (p *resourcePlugin) Info() sdk.Info          { return sdk.Info{Name: resourcesName, Generic: true} }
 func (p *resourcePlugin) SetBridge(b *sdk.Bridge) { p.bridge = b }
 
 func (p *resourcePlugin) Matches(host, path string) bool {
-	return !adBlocked(host, path) && (p.claimed == nil || !p.claimed(host, path))
+	return !adBlocked(host, path) &&
+		!slices.ContainsFunc(p.specific, func(a sdk.Plugin) bool { return a.Matches(host, path) })
 }
 
 func (p *resourcePlugin) OnRequest(*http.Request, *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -211,7 +207,7 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 	}
 	isImage := t.classify == "image"
 	page := pageHost(r)
-	if (t.classify == "video" || t.classify == "audio") && (onSite(u.Hostname(), mediaSites) || onSite(page, mediaSites)) {
+	if (t.classify == "video" || t.classify == "audio") && (sdk.OnSite(u.Hostname(), p.mediaSites...) || sdk.OnSite(page, p.mediaSites...)) {
 		return nil
 	}
 	size := resourceSize(resp)
@@ -256,9 +252,7 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 		id = sign
 	}
 	other := map[string]string{}
-	if h, err := json.Marshal(r.Header); err == nil {
-		other[sdk.OtherKeyHeaders] = string(h)
-	}
+	other[sdk.OtherKeyHeaders] = sdk.HeadersJSON(r.Header)
 	if t.playlist {
 		other["media_kind"] = "m3u8"
 	}
@@ -283,7 +277,7 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 			p.store.savePreview(id, picture)
 		}
 	}
-	p.bridge.Send("newResources", m)
+	p.bridge.Report(m)
 	return nil
 }
 
@@ -490,17 +484,6 @@ func loopbackAddr(remote string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-// claimedBySpecific 判断请求是否在某个专门适配器认领的范围里; 其它资源不看这些请求,
-// 免得同一条内容既由专门适配器报出, 又被当作资源列出。
-func (a *App) claimedBySpecific(host, path string) bool {
-	for _, p := range a.adapters {
-		if p.Category() == sdk.CategorySpecific && p.Matches(host, path) {
-			return true
-		}
-	}
-	return false
 }
 
 var _ sdk.Fetcher = (*resourcePlugin)(nil)

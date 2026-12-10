@@ -26,8 +26,6 @@
     return typeof s === 'function' ? s(...args) : s;
   }
 
-  // has 判断某个键有没有文字, 用于按名称查的平台名与插件名。
-  const has = (key) => STRINGS.zh[key] !== undefined;
 
   // translatePage 把页面里写死的文字换成当前语言: data-i18n 换文字, 其余换对应的属性。
   function translatePage() {
@@ -181,9 +179,10 @@
     return m.CanonicalURL || m.Url || '';
   }
 
-  // sourceName 是来源的显示名: 认得的平台按当前语言, 网站的域名原样。
+  // sourceName 是来源的显示名: 有专用插件的按当前语言取它给的名称, 网站的域名原样。
   function sourceName(s) {
-    return has('source.' + s) ? t('source.' + s) : s || '';
+    const a = s && ((state.app && state.app.adapters) || []).find((x) => x.platform === s);
+    return a ? a.source[lang] : s || '';
   }
 
   // foundSource 是条目来自哪里: 平台名, 没有时用网站的域名。
@@ -1250,19 +1249,16 @@
     }
   }
 
-  // renderPlugins 列出专用插件与各自能下载的内容。没有翻译的插件用程序报的名称。
+  // renderPlugins 列出专用插件与各自能下载的内容, 名称与说明由插件给出。
   let pluginsSig = '';
   function renderPlugins() {
     const list = state.app.adapters || [];
     const sig = lang + '\u0001' + list.map((a) => a.name).join(',');
     if (sig === pluginsSig) return;
     pluginsSig = sig;
-    $('plugins').replaceChildren(...list.map((a) => {
-      const key = 'plugin.' + a.name;
-      return el('div', { class: 'setting' }, el('div', { class: 'setting-text' },
-        el('div', { class: 'setting-label', text: has(key) ? t(key) : a.title }),
-        has(key + '.desc') && el('div', { class: 'setting-hint', text: t(key + '.desc') })));
-    }));
+    $('plugins').replaceChildren(...list.map((a) => el('div', { class: 'setting' }, el('div', { class: 'setting-text' },
+      el('div', { class: 'setting-label', text: a.title[lang] }),
+      el('div', { class: 'setting-hint', text: a.desc[lang] })))));
   }
 
   // saveSettings 保存一项设置。接口只改给出的项, 其余保持原样。

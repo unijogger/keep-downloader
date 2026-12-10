@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/unijogger/keep-downloader/internal/adapters"
 	"github.com/unijogger/keep-downloader/internal/sdk"
 )
 
@@ -73,10 +74,10 @@ func resourceResponse(rawURL, contentType, dest string, status int, body io.Read
 func newResourceApp(t *testing.T) (*App, *resourcePlugin) {
 	t.Helper()
 	a := newTestApp(t)
-	res := newResourcePlugin(a.claimedBySpecific, a.store, a.downloadClient)
-	a.adapters = []sdk.Plugin{fakeAdapter{}, newWebpagePlugin(), res}
+	res := newResourcePlugin(append(adapters.All(), fakeAdapter{}), a.store, a.downloadClient)
+	a.adapters = []sdk.Plugin{fakeAdapter{}, newWebpagePlugin(adapters.All()), res}
 	for _, p := range a.adapters {
-		p.SetBridge(a.bridge(p.Name()))
+		p.SetBridge(a.bridge(p.Info()))
 	}
 	return a, res
 }
@@ -388,12 +389,13 @@ func TestStoreView(t *testing.T) {
 	}
 }
 
-// 看没看过由适配器判断, 外壳不再按类型推测; galleryViewed 交给 view。
-func TestOnSendKeepsAdapterPlayed(t *testing.T) {
+// 看没看过由适配器判断, 外壳不再按类型推测; ReportViewed 的图集移到最前面。
+func TestBridgeKeepsAdapterPlayed(t *testing.T) {
 	a := newTestApp(t)
-	a.onSend("x", "newResources", sdk.MediaInfo{Id: "art", Classify: "article"})
-	a.onSend("x", "newResources", sdk.MediaInfo{Id: "song", Classify: "audio", Played: true})
-	a.onSend("x", "galleryViewed", sdk.MediaInfo{Id: "gal", Classify: "article", OtherData: map[string]string{"media_kind": "gallery"}})
+	b := a.bridge(sdk.Info{Name: "x"})
+	b.Report(sdk.MediaInfo{Id: "art", Classify: "article"})
+	b.Report(sdk.MediaInfo{Id: "song", Classify: "audio", Played: true})
+	b.ReportViewed(sdk.MediaInfo{Id: "gal", Classify: "article", OtherData: map[string]string{"media_kind": "gallery"}})
 	if e, _ := a.store.get("art"); e.Played {
 		t.Error("article marked played without the adapter saying so")
 	}

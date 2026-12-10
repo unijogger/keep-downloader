@@ -22,7 +22,7 @@ LinkedIn 主页、知乎回答与文章、公众号文章改版后，专用的�
 
 评论、计数与歌词只在插件模式下交给宿主，独立程序不保存。
 
-只保存你自己正在看、正在听的内容，不批量抓取，也不绕过付费或权限限制。各平台的接口没有公开约定，随时可能变化，某个来源失效时请提交 issue。
+只保存你自己正在看、正在听的内容，不批量抓取，也不绕过付费或权限限制。各平台的接口没有公开约定，随时可能变化，某个来源失效时请提交 issue。想自己修复或增加一个网站，见[参与开发](CONTRIBUTING.md)。
 
 ## 独立程序
 
@@ -173,7 +173,7 @@ scripts/package-plugin.sh                       # 打各系统的插件包，产
 
 正式版本号写在仓库根目录的 [VERSION](VERSION) 文件中。发布新版本时先更新并提交该文件，再给这个提交打上同版本的标签。例如 `VERSION` 为 `0.1.0` 时，运行 `git tag v0.1.0 && git push origin v0.1.0`。GitHub Actions 会运行测试，核对标签和 `VERSION`，在 macOS、Linux 上分别打出各系统的安装包与插件包，然后创建 Release。插件通过发布页检查更新。同一版本需要重发时，把标签移到新的提交并强制推送：`git tag -f v0.1.0 && git push -f origin v0.1.0`。各系统的包都打成功后，工作流会删掉原来的 Release，再用新打的包重建；打包失败时，原来的 Release 保持不变。
 
-设计说明见 [docs/design.md](docs/design.md)。
+设计说明见 [docs/design.md](docs/design.md)。增加一个网站见[适配器开发指南](docs/adapter-guide.md)。
 
 ## 许可证
 

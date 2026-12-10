@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 
+	"github.com/unijogger/keep-downloader/internal/adapters"
 	"github.com/unijogger/keep-downloader/internal/sdk"
 )
 
@@ -55,11 +56,7 @@ func newWebpageBridge() (*webpageBridge, *sdk.Bridge) {
 		MediaIsMarked: func(k string) bool { return wb.marks[k] },
 		MarkMedia:     func(k string) { wb.marks[k] = true },
 		SaveContent:   func(id string, b []byte) { wb.contents[id] = b },
-		Send: func(t string, data interface{}) {
-			if t == "newResources" {
-				wb.sent <- data.(sdk.MediaInfo)
-			}
-		},
+		Report:        func(m sdk.MediaInfo) { wb.sent <- m },
 	}
 }
 
@@ -86,7 +83,7 @@ func documentResponse(rawURL, contentType string, body []byte, hdr map[string]st
 
 func TestWebpageListsArticle(t *testing.T) {
 	wb, bridge := newWebpageBridge()
-	p := newWebpagePlugin()
+	p := newWebpagePlugin(adapters.All())
 	p.SetBridge(bridge)
 
 	page := []byte(articleHTML("老街区的三个改造案例"))
@@ -152,7 +149,7 @@ func TestWebpageDecodesDeclaredCharset(t *testing.T) {
 }
 
 func TestWebpageSkips(t *testing.T) {
-	p := newWebpagePlugin()
+	p := newWebpagePlugin(adapters.All())
 	wb, bridge := newWebpageBridge()
 	p.SetBridge(bridge)
 	page := []byte(articleHTML("一篇文章"))
@@ -166,7 +163,7 @@ func TestWebpageSkips(t *testing.T) {
 		t.Error("search result pages should be skipped")
 	}
 	// LinkedIn 的适配器只管个人主页, 文章当作普通网页。
-	if !p.Matches("www.linkedin.com", "/pulse/some-article") || textSiteOf("www.linkedin.com", "/pulse/some-article") != nil {
+	if !p.Matches("www.linkedin.com", "/pulse/some-article") || p.textSite("www.linkedin.com", "/pulse/some-article") != nil {
 		t.Error("LinkedIn articles should be handled as ordinary pages")
 	}
 	// 专门适配器读不出时兜底的只有内容页。
@@ -232,9 +229,9 @@ func TestWebpageThroughProxy(t *testing.T) {
 	mitmPorts = map[string]bool{port: true}
 	t.Cleanup(func() { mitmPorts = prev })
 
-	web := newWebpagePlugin()
+	web := newWebpagePlugin(adapters.All())
 	a := newTestApp(t, web)
-	web.SetBridge(a.bridge(web.Name()))
+	web.SetBridge(a.bridge(web.Info()))
 	p := newProxy(a.ca, func() []sdk.Plugin { return a.adapters }, a.uiHandler(), func() *url.URL { return nil })
 	pool := x509.NewCertPool()
 	pool.AddCert(origin.Certificate())
@@ -302,7 +299,7 @@ func TestWebpageRelaxed(t *testing.T) {
 	}
 
 	relax := false
-	p := newWebpagePlugin()
+	p := newWebpagePlugin(adapters.All())
 	p.relax = func() bool { return relax }
 	wb, bridge := newWebpageBridge()
 	p.SetBridge(bridge)

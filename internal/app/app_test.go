@@ -52,41 +52,14 @@ func newTestApp(t *testing.T, plugins ...sdk.Plugin) *App {
 	return a
 }
 
-// 各适配器认领的典型地址都要有适配器认领, 并且会被解密; 解密按端口决定, 与网站无关。
+// 各适配器的典型地址都会被解密 (适配器认领它们由 internal/adapters 的测试检查); 解密按端口决定, 与网站无关。
 func TestMITMCoversAdapters(t *testing.T) {
-	samples := [][2]string{
-		{"channels.weixin.qq.com", "/web/pages/feed"},
-		{"finder.video.qq.com", "/251/20302/stodownload"},
-		{"res.wx.qq.com", "/t/wx_fed/finder/web/web-finder/res/js/virtual_svg-icons-register.publish.js"},
-		{"mp.weixin.qq.com", "/s/abc"},
-		{"www.douyin.com", "/aweme/v1/web/aweme/detail/"},
-		{"v26-web.douyinvod.com", "/video/tos/x"},
-		{"www.bilibili.com", "/video/BV1xx411c7mD"},
-		{"api.bilibili.com", "/x/web-interface/view"},
-		{"upos-sz-mirrorcos.bilivideo.com", "/upgcxcode/1/2/3.m4s"},
-		{"upos-hz-mirrorakam.akamaized.net", "/upgcxcode/1/2/3.m4s"},
-		{"www.xiaohongshu.com", "/explore/abc"},
-		{"www.youtube.com", "/youtubei/v1/player"},
-		{"youtubei.googleapis.com", "/youtubei/v1/player"},
-		{"rr1---sn-abc.googlevideo.com", "/videoplayback"},
-		{"www.zhihu.com", "/question/1/answer/2"},
-		{"zhuanlan.zhihu.com", "/p/123"},
-		{"www.linkedin.com", "/in/example/"},
-		{"music.163.com", "/weapi/song/enhance/player/url"},
-	}
-	all := adapters.All()
-	for _, s := range samples {
-		claimed := false
-		for _, p := range all {
-			if p.Matches(s[0], s[1]) {
-				claimed = true
+	for _, p := range adapters.All() {
+		for _, example := range p.Info().Examples {
+			u, err := url.Parse(example)
+			if err != nil || !needsMITM(u.Host+":443") {
+				t.Errorf("%s: %s is not decrypted (%v)", p.Info().Name, example, err)
 			}
-		}
-		if !claimed {
-			t.Errorf("no adapter claims %s%s (sample out of date?)", s[0], s[1])
-		}
-		if !needsMITM(s[0] + ":443") {
-			t.Errorf("%s is claimed by an adapter but not decrypted", s[0])
 		}
 	}
 	for host, want := range map[string]bool{
@@ -106,7 +79,7 @@ func TestSaveLinkedInProfile(t *testing.T) {
 		t.Fatal("LinkedIn profile adapter matches other pages")
 	}
 	a := newTestApp(t, adapter)
-	adapter.SetBridge(a.bridge(adapter.Name()))
+	adapter.SetBridge(a.bridge(adapter.Info()))
 	req := httptest.NewRequest(http.MethodGet, "https://cn.linkedin.com:443/in/example/?trk=sample", nil)
 	req.Header.Set("Accept-Encoding", "br")
 	req.Header.Set("Sec-Fetch-Dest", "empty") // 经 Service Worker 转发的主页
@@ -167,8 +140,7 @@ func TestSaveLinkedInProfile(t *testing.T) {
 // fakeAdapter 认领 127.0.0.1: /hook 由它直接应答, /page 的正文被它改写。
 type fakeAdapter struct{}
 
-func (fakeAdapter) Name() string                { return "fake" }
-func (fakeAdapter) Category() sdk.Category      { return sdk.CategorySpecific }
+func (fakeAdapter) Info() sdk.Info              { return sdk.Info{Name: "fake", Platform: "fake"} }
 func (fakeAdapter) SetBridge(*sdk.Bridge)       {}
 func (fakeAdapter) Matches(host, _ string) bool { return host == "127.0.0.1" }
 func (fakeAdapter) OnRequest(r *http.Request, _ *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -619,10 +591,10 @@ func TestRefreshListedItem(t *testing.T) {
 	defer image.Close()
 
 	a := newTestApp(t)
-	b := a.bridge("linkedin_profile")
+	b := a.bridge(sdk.Info{Name: "linkedin_profile", Platform: "linkedin"})
 	m := sdk.MediaInfo{Id: "p", Url: "https://www.linkedin.com/in/example/", Title: "示例用户", Classify: "article", Suffix: ".html"}
 	b.SaveContent("p", []byte(`<p>first</p><img src="`+image.URL+`/a.png">`))
-	b.Send("newResources", m)
+	b.Report(m)
 
 	if err := a.startSave("p"); err != nil {
 		t.Fatal(err)

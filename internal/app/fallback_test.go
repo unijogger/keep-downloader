@@ -52,11 +52,11 @@ func TestFallbackWhenAdapterCannotRead(t *testing.T) {
 		"wechat deleted": {"https://mp.weixin.qq.com/s/abc", `<html><body><div><p>该内容已被发布者删除</p></div></body></html>`, none, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plugins := append(adapters.All(), newWebpagePlugin())
+			plugins := append(adapters.All(), newWebpagePlugin(adapters.All()))
 			a := newTestApp(t, plugins...)
 			sdk.SetDataDir(a.dataDir)
 			for _, p := range plugins {
-				p.SetBridge(a.bridge(p.Name()))
+				p.SetBridge(a.bridge(p.Info()))
 			}
 			var gz bytes.Buffer
 			zw := gzip.NewWriter(&gz)
@@ -102,7 +102,7 @@ func TestFallbackWhenAdapterCannotRead(t *testing.T) {
 				t.Errorf("item %+v", m)
 			}
 			if name == "wechat redesigned" {
-				b, _ := a.bridge("").GetContent(m.Id)
+				b, _ := a.store.getContent(m.Id)
 				if !bytes.Contains(b, []byte("留下的经验比代码更值钱")) || !bytes.Contains(b, []byte(`src="https://mmbiz.qpic.cn/a/640?wx_fmt=png"`)) {
 					t.Errorf("page to save: %s", b)
 				}

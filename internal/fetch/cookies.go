@@ -11,48 +11,44 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 )
 
-// 浏览器经代理访问 YouTube 与哔哩哔哩时带着登录 cookie。适配器把它交给 SaveCookies,
-// 写成 yt-dlp 认识的 Netscape cookies.txt, 放在数据目录里, 权限 0600。cookie 只留在本机,
-// 不进入任何条目。
-var cookieDomains = map[string]string{
-	"youtube":  ".youtube.com",
-	"bilibili": ".bilibili.com",
-}
+// 浏览器经代理访问网站时带着登录 cookie。要用 yt-dlp 下载的适配器把它交给 SaveCookies, 写成 yt-dlp 认识的
+// Netscape cookies.txt, 放在数据目录里, 每个适配器一份, 权限 0600。cookie 只留在本机, 不进入任何条目。
 
 var lastCookieHeader = struct {
 	sync.Mutex
 	seen map[string]string
 }{seen: map[string]string{}}
 
-func cookiesPath(site string) (string, error) {
+func cookiesPath(adapter string) (string, error) {
 	d, err := sdk.DataDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(d, site+"_cookies.txt"), nil
+	return filepath.Join(d, adapter+"_cookies.txt"), nil
 }
 
-// SaveCookies 把 Cookie 请求头 (name1=v1; name2=v2) 写成 site 的 cookies.txt; 请求头没变且文件还在就不写。
-func SaveCookies(site, cookieHeader string) {
-	domain, ok := cookieDomains[site]
+// SaveCookies 把发往 domain (如 youtube.com) 的 Cookie 请求头 (name1=v1; name2=v2) 写成 adapter 的 cookies.txt,
+// 对 domain 的子域也有效; 请求头没变且文件还在就不写。
+func SaveCookies(adapter, domain, cookieHeader string) {
+	domain = strings.TrimPrefix(domain, ".")
 	cookieHeader = strings.TrimSpace(cookieHeader)
-	if !ok || cookieHeader == "" {
+	if domain == "" || cookieHeader == "" {
 		return
 	}
-	path, err := cookiesPath(site)
+	path, err := cookiesPath(adapter)
 	if err != nil {
 		return
 	}
 	lastCookieHeader.Lock()
 	defer lastCookieHeader.Unlock()
-	if lastCookieHeader.seen[site] == cookieHeader && fileExists(path) {
+	if lastCookieHeader.seen[adapter] == cookieHeader && fileExists(path) {
 		return
 	}
-	if err := os.WriteFile(path, []byte(netscapeCookies(domain, cookieHeader, time.Now())), 0o600); err != nil {
-		logf("cookies(%s): write failed: %v", site, err)
+	if err := os.WriteFile(path, []byte(netscapeCookies("."+domain, cookieHeader, time.Now())), 0o600); err != nil {
+		logf("cookies(%s): write failed: %v", adapter, err)
 		return
 	}
-	lastCookieHeader.seen[site] = cookieHeader
+	lastCookieHeader.seen[adapter] = cookieHeader
 }
 
 func netscapeCookies(domain, cookieHeader string, now time.Time) string {

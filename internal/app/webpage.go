@@ -13,8 +13,8 @@ package app
 // 对所有网页一视同仁, 不针对任何网站做专门解析。
 // 提取在列出时就做, 只留下提取出的文章, 不在内存里留整页 HTML; 提取不出正文的页面不列出。
 //
-// 有专门适配器的网站 (adapterSites) 由各自的适配器处理, 这里跳过, 免得同一条内容出现两次。
-// 例外是其中的文字页面 (textSites): 适配器读不出内容时不接管, 网页接着交到这里兜底。多半是网站
+// 有专门适配器的网站 (sdk.Info.Sites) 由各自的适配器处理, 这里跳过, 免得同一条内容出现两次。
+// 例外是其中的文字页面 (sdk.Info.Pages): 适配器读不出内容时不接管, 网页接着交到这里兜底。多半是网站
 // 改版了, 用通用解析列出, 总比什么都没有好; 适配器读得出时已经接管, 不会走到这里。
 //
 // 这个适配器只在独立程序里用, 不放进 internal/adapters: 插件模式下, 宿主有自己的通用网页。
@@ -32,13 +32,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	readability "codeberg.org/readeck/go-readability/v2"
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 	"golang.org/x/net/html/charset"
 	"golang.org/x/net/publicsuffix"
 
@@ -56,38 +56,14 @@ const (
 	minFallbackText = 40
 )
 
-// adapterSites 是有专门适配器的网站。新增适配器时把它的网站加进来。
-var adapterSites = []string{
-	"weixin.qq.com", "douyin.com", "bilibili.com", "xiaohongshu.com",
-	"youtube.com", "zhihu.com", "linkedin.com", "music.163.com",
-}
-
-// textSite 是有专门适配器、以文字为主的一类页面。
+// textSite 是专门适配器登记的一类文字页面 (sdk.Info.Pages)。
 type textSite struct {
-	adapter  string // 适配器的名字, 写日志用
-	platform string // MediaInfo.SourcePlatform, 与适配器报的相同, 列表里归到同一个来源
-	host     string
-	path     *regexp.Regexp // 内容页的路径; 首页、列表页不兜底
-	suffix   *regexp.Regexp // 网页标题末尾的网站名
-}
-
-var textSites = []textSite{
-	{"linkedin_profile", "linkedin", "linkedin.com", regexp.MustCompile(`^/in/[^/]+/?$`), regexp.MustCompile(`\s*\|\s*(LinkedIn|领英)$`)},
-	{"zhihu", "zhihu", "zhihu.com", regexp.MustCompile(`^/((question/\d+/)?answer|p)/\d+/?$`), regexp.MustCompile(`\s*-\s*知乎$`)},
-	{"wx_article", "wechat", "mp.weixin.qq.com", regexp.MustCompile(`^/s(/[^/]+)?$`), nil},
+	sdk.Page
+	info sdk.Info // 登记它的适配器
 }
 
 // otherKeyFallback 标明条目是兜底的通用解析列出的, 界面据此提醒内容可能不全。
 const otherKeyFallback = "fallback"
-
-func textSiteOf(host, path string) *textSite {
-	for i := range textSites {
-		if s := &textSites[i]; onSite(host, []string{s.host}) && s.path.MatchString(path) {
-			return s
-		}
-	}
-	return nil
-}
 
 var (
 	// unreadCount 是网页标题开头的未读消息数, 如「(3) 」「(3 封私信) 」。
@@ -138,27 +114,45 @@ var adBlocklist = []string{
 }
 
 type webpagePlugin struct {
-	bridge *sdk.Bridge
-	sem    chan struct{} // 同时提取的网页数
-	relax  func() bool   // 「网页宽松」打开着; nil 表示关
+	bridge   *sdk.Bridge
+	sem      chan struct{} // 同时提取的网页数
+	relax    func() bool   // 「网页宽松」打开着; nil 表示关
+	specific []sdk.Info    // 专门的适配器
 }
 
-func newWebpagePlugin() *webpagePlugin {
-	return &webpagePlugin{sem: make(chan struct{}, 2)}
+// newWebpagePlugin 建立通用网页, 它避开 specific 这些专门适配器的网站。
+func newWebpagePlugin(specific []sdk.Plugin) *webpagePlugin {
+	p := &webpagePlugin{sem: make(chan struct{}, 2)}
+	for _, a := range specific {
+		p.specific = append(p.specific, a.Info())
+	}
+	return p
 }
 
-func (p *webpagePlugin) Name() string            { return webpageName }
-func (p *webpagePlugin) Title() string           { return lang.T("其它网站", "Other sites") }
-func (p *webpagePlugin) Category() sdk.Category  { return sdk.CategoryGeneric }
+func (p *webpagePlugin) Info() sdk.Info          { return sdk.Info{Name: webpageName, Generic: true} }
 func (p *webpagePlugin) SetBridge(b *sdk.Bridge) { p.bridge = b }
 func (p *webpagePlugin) Matches(host, path string) bool {
-	if onSite(host, []string{"linkedin.com"}) && strings.HasPrefix(path, "/pulse/") {
-		return true // LinkedIn 的适配器只管个人主页, 文章当作普通网页提取
-	}
-	if textSiteOf(host, path) != nil {
+	if p.textSite(host, path) != nil {
 		return true
 	}
-	return !onSite(host, adapterSites) && !adBlocked(host, path)
+	for _, info := range p.specific {
+		if sdk.OnSite(host, info.Sites...) &&
+			!slices.ContainsFunc(info.PlainPaths, func(prefix string) bool { return strings.HasPrefix(path, prefix) }) {
+			return false
+		}
+	}
+	return !adBlocked(host, path)
+}
+
+func (p *webpagePlugin) textSite(host, path string) *textSite {
+	for _, info := range p.specific {
+		for _, page := range info.Pages {
+			if sdk.OnSite(host, page.Host) && page.Path.MatchString(path) {
+				return &textSite{page, info}
+			}
+		}
+	}
+	return nil
 }
 
 func (p *webpagePlugin) OnRequest(*http.Request, *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -196,7 +190,7 @@ func (p *webpagePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *ht
 			return resp
 		}
 	}
-	site := textSiteOf(r.Host, r.URL.Path)
+	site := p.textSite(r.Host, r.URL.Path)
 	if site == nil && !looksLikeArticle(body, p.relax != nil && p.relax()) {
 		return resp
 	}
@@ -218,19 +212,17 @@ func (p *webpagePlugin) extract(body []byte, contentType, pageURL string, site *
 	m, page, ok := extractWebpage(body, contentType, pageURL, site)
 	if site != nil {
 		if ok {
-			log.Printf("[web] %s 没有读出 %s, 可能是网站改版了, 已用通用解析列出", site.adapter, pageURL)
+			log.Printf("[web] %s 没有读出 %s, 可能是网站改版了, 已用通用解析列出", site.info.Name, pageURL)
 		} else {
-			log.Printf("[web] %s 没有读出 %s, 通用解析也没有读出正文, 或者是登录、验证、已删除的提示", site.adapter, pageURL)
+			log.Printf("[web] %s 没有读出 %s, 通用解析也没有读出正文, 或者是登录、验证、已删除的提示", site.info.Name, pageURL)
 		}
 	}
 	if !ok {
 		return
 	}
-	if id, err := gonanoid.New(); err == nil {
-		m.Id = id
-	}
+	m.Id = sdk.NewID()
 	p.bridge.SaveContent(m.Id, page)
-	p.bridge.Send("newResources", m)
+	p.bridge.Report(m)
 }
 
 // extractWebpage 用 Readability 提取正文, 返回列表里的条目与要保存的页面。提取不出正文时 ok 为 false。
@@ -274,8 +266,8 @@ func extractWebpage(body []byte, contentType, pageURL string, site *textSite) (m
 	title := strings.TrimSpace(art.Title())
 	if site != nil {
 		title = unreadCount.ReplaceAllString(title, "")
-		if site.suffix != nil {
-			title = site.suffix.ReplaceAllString(title, "")
+		if site.TitleSuffix != nil {
+			title = site.TitleSuffix.ReplaceAllString(title, "")
 		}
 	}
 	title = clip(firstNonEmpty(title, u.Hostname()), 200)
@@ -304,7 +296,7 @@ func extractWebpage(body []byte, contentType, pageURL string, site *textSite) (m
 		OtherData: map[string]string{},
 	}
 	if site != nil {
-		m.SourcePlatform = site.platform
+		m.SourcePlatform = site.info.Platform
 		m.OtherData[otherKeyFallback] = "1"
 	}
 	page = readablePage(art, title, byline, pageURL, content.String(), published)
@@ -415,17 +407,6 @@ func documentURL(r *http.Request) string {
 }
 
 func webpageKey(pageURL string) string { return "web:" + pageURL }
-
-// onSite 判断 host 是不是 sites 里的网站或它们的子域。
-func onSite(host string, sites []string) bool {
-	host = strings.ToLower(stripPort(host))
-	for _, s := range sites {
-		if host == s || strings.HasSuffix(host, "."+s) {
-			return true
-		}
-	}
-	return false
-}
 
 // adBlocked 判断 host+path 是否在广告、追踪与搜索结果页名单里。
 func adBlocked(host, path string) bool {

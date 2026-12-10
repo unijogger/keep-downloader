@@ -311,12 +311,13 @@ func TestBilibiliCommentsEnrichOnce(t *testing.T) {
 		e  sdk.CommentEnrichment
 	}
 	p := &BilibiliPlugin{cidIndex: map[string]*bilibiliMeta{}, aidToBvid: map[string]string{}, commentsSent: map[string]bool{}}
-	p.bridge = &sdk.Bridge{EnrichBySession: func(id string, e sdk.CommentEnrichment) {
+	p.bridge = newTestBridge(nil)
+	p.bridge.EnrichBySession = func(id string, e sdk.CommentEnrichment) {
 		enriched = append(enriched, struct {
 			id string
 			e  sdk.CommentEnrichment
 		}{id, e})
-	}}
+	}
 	body := sampleBilibiliReplyBody(false)
 
 	// 无归属 (aidToBvid 空 + lastBvid 空) → 不 enrich。

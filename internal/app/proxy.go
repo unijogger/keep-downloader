@@ -2,9 +2,11 @@ package app
 
 import (
 	"crypto/tls"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -133,10 +135,12 @@ func newProxy(ca *authority, adapters func() []sdk.Plugin, ui http.Handler, upst
 		}
 		host, path := stripPort(r.Host), r.URL.Path
 		for _, a := range adapters() {
-			if !a.Matches(host, path) {
+			if !matches(a, host, path) {
 				continue
 			}
-			newReq, resp := a.OnRequest(r, ctx)
+			var newReq *http.Request
+			var resp *http.Response
+			protect(a, "OnRequest", func() { newReq, resp = a.OnRequest(r, ctx) })
 			if resp != nil {
 				return newReq, resp
 			}
@@ -152,16 +156,34 @@ func newProxy(ca *authority, adapters func() []sdk.Plugin, ui http.Handler, upst
 		}
 		host, path := stripPort(resp.Request.Host), resp.Request.URL.Path
 		for _, a := range adapters() {
-			if !a.Matches(host, path) {
+			if !matches(a, host, path) {
 				continue
 			}
-			if out := a.OnResponse(resp, ctx); out != nil {
+			var out *http.Response
+			protect(a, "OnResponse", func() { out = a.OnResponse(resp, ctx) })
+			if out != nil {
 				return out
 			}
 		}
 		return resp
 	})
 	return p
+}
+
+// protect 调用适配器, panic 时记进日志, 当作没有接管。没有它, 一个适配器出错会让整个程序退出,
+// 来不及恢复系统代理, 用户就断网了。
+func protect(a sdk.Plugin, what string, call func()) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("[%s] %s panic: %v\n%s", a.Info().Name, what, v, debug.Stack())
+		}
+	}()
+	call()
+}
+
+func matches(a sdk.Plugin, host, path string) (ok bool) {
+	protect(a, "Matches", func() { ok = a.Matches(host, path) })
+	return ok
 }
 
 type discardLogger struct{}

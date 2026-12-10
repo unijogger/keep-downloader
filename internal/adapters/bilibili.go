@@ -1,4 +1,4 @@
-// bilibili.go —— B 站视频适配器 (Category: Specific): 列出播放过的视频 + 元数据。
+// bilibili.go —— B 站视频适配器: 列出播放过的视频 + 元数据。
 //
 // 播放时 upos CDN 流过代理, 本适配器把它关联到缓存的元数据再报出。ExternalID 取 bvid。
 //
@@ -20,14 +20,12 @@
 // 下载：走 yt-dlp (本适配器的 Fetch)。B 站 DASH 音视频
 // 分轨必须 ffmpeg 合流，且流 URL 有时效签名 —— 与 YouTube 同理不裸 HTTP 重放，Url 存 canonical
 // (https://www.bilibili.com/video/{bvid}) 供 yt-dlp。高清晰度 (>480p) 需登录 cookies，插件顺带
-// 把浏览器 SESSDATA 刷进本地 bilibili_cookies.txt (bridge.SaveBilibiliCookies)。
+// 把浏览器 SESSDATA 刷进本地 bilibili_cookies.txt (bridge.SaveCookies)。
 package adapters
 
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -55,18 +53,25 @@ func init() {
 	Register(&BilibiliPlugin{cidIndex: map[string]*bilibiliMeta{}, aidToBvid: map[string]string{}, commentsSent: map[string]bool{}})
 }
 
-// logf 把诊断信息写进外壳的日志; 无 bridge.Log 时回退 stdlib log。
-func (p *BilibiliPlugin) logf(format string, args ...interface{}) {
-	msg := fmt.Sprintf(format, args...)
-	if p.bridge != nil && p.bridge.Log != nil {
-		p.bridge.Log(msg)
-		return
-	}
-	log.Printf("%s", msg)
+func (p *BilibiliPlugin) logf(format string, args ...any) { p.bridge.Log(fmt.Sprintf(format, args...)) }
+
+var bilibiliInfo = sdk.Info{
+	Name:     "bilibili",
+	Title:    sdk.Text{ZH: "哔哩哔哩", EN: "Bilibili"},
+	Desc:     sdk.Text{ZH: "播放过的视频与字幕", EN: "Videos you play, with subtitles"},
+	Platform: "bilibili",
+	Examples: []string{
+		"https://www.bilibili.com/video/BV1xx411c7mD",
+		"https://api.bilibili.com/x/web-interface/view",
+		"https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/3.m4s",
+		"https://upos-hz-mirrorakam.akamaized.net/upgcxcode/1/2/3.m4s",
+	},
+	Sites:      []string{"bilibili.com"},
+	MediaSites: []string{"bilibili.com", "bilivideo.com", "bilivideo.cn"},
 }
 
-func (p *BilibiliPlugin) Name() string                 { return "bilibili" }
-func (p *BilibiliPlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+func (*BilibiliPlugin) Info() sdk.Info { return bilibiliInfo }
+
 func (p *BilibiliPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 func (p *BilibiliPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -78,13 +83,13 @@ func (p *BilibiliPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 func (p *BilibiliPlugin) Matches(host, path string) bool {
 	// DASH/FLV 点播流: upos-sz-mirror*.bilivideo.com / cn-*.bilivideo.com / *.mcdn.bilivideo.cn /
 	// upos-hz-mirrorakam.akamaized.net (海外镜像)。/upgcxcode/ 限定点播, 排除直播 /live-bvc/。
-	if strings.Contains(host, "bilivideo") || strings.Contains(host, "akamaized.net") {
+	if sdk.OnSite(host, "bilivideo.com", "bilivideo.cn", "akamaized.net") {
 		return strings.Contains(path, "/upgcxcode/")
 	}
-	if strings.Contains(host, "api.bilibili.com") {
+	if sdk.OnSite(host, "api.bilibili.com") {
 		return bilibiliIsViewPath(path) || bilibiliIsReplyMainPath(path)
 	}
-	if !strings.Contains(host, "bilibili.com") {
+	if !sdk.OnSite(host, "bilibili.com") {
 		return false
 	}
 	return strings.HasPrefix(path, "/video/") // 视频页 HTML (BV/av 号)
@@ -101,7 +106,7 @@ func (p *BilibiliPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 	// DASH 分段用 range 请求, 同一 cid 会到达几十次 —— 只在**首次**发射 (emit 内的 bvid 去重
 	// 本可挡住重复, 但每段都调 emit 会刷屏"已列出过"日志 + 白起 goroutine), 后续段照样接管
 	// (return resp), 宿主不再调度后续插件, 不会重复列出。
-	if strings.Contains(host, "bilivideo") || strings.Contains(host, "akamaized.net") {
+	if sdk.OnSite(host, "bilivideo.com", "bilivideo.cn", "akamaized.net") {
 		cid := bilibiliCidFromURL(path)
 		meta := p.lookupCid(cid)
 		first := p.markStreamSeen(cid, meta != nil)
@@ -119,18 +124,15 @@ func (p *BilibiliPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 	// 顺带把浏览器发往 bilibili.com 的登录 cookie 刷进本地 bilibili_cookies.txt
 	// (供 yt-dlp 下载高清晰度档; >480p 需登录态)。内容变化才写;
 	// cookie 只存在本地文件里, 不进 MediaInfo。
-	if p.bridge != nil && p.bridge.SaveBilibiliCookies != nil {
-		if c := resp.Request.Header.Get("Cookie"); biliCookieLooksAuthed(c) {
-			p.bridge.SaveBilibiliCookies(c)
-		}
+	if c := resp.Request.Header.Get("Cookie"); biliCookieLooksAuthed(c) {
+		p.bridge.SaveCookies("bilibili.com", c)
 	}
 
 	// 元数据/评论：读 body 并 restore 给浏览器。
 	if resp.Body == nil {
 		return nil
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body = restoreBody(body) // 务必 restore 给浏览器
+	body, err := sdk.ReadBody(resp, maxBody)
 	if err != nil {
 		return nil
 	}
@@ -427,9 +429,6 @@ func (p *BilibiliPlugin) handleMeta(meta *bilibiliMeta, src string) {
 // handleComments 解析评论首屏 → 按 oid(=aid) 归属 bvid → EnrichBySession。
 // 只取每个视频首屏一次 (与 youtube/wx_video 快照语义一致): 后续翻页/重排忽略。
 func (p *BilibiliPlugin) handleComments(oid, typ string, body []byte) {
-	if p.bridge == nil || p.bridge.EnrichBySession == nil {
-		return
-	}
 	if typ != "" && typ != "1" {
 		return // type=1 才是视频评论区
 	}
@@ -509,9 +508,7 @@ func (p *BilibiliPlugin) emit(m *bilibiliMeta, streamURL string, reqHeader http.
 	}
 	// 原始请求头 JSON: 仅当 canonical 缺失、回退裸流 URL 重放时才被消费 (防盗链需 Referer)。
 	if len(reqHeader) > 0 {
-		if hb, err := json.Marshal(reqHeader); err == nil {
-			other["headers"] = string(hb)
-		}
+		other[sdk.OtherKeyHeaders] = sdk.HeadersJSON(reqHeader)
 	}
 	// 下载地址: 用 canonical 页 URL —— B 站文件下载走 yt-dlp (本适配器的 Fetch),
 	// 由 yt-dlp 负责 DASH 分轨合流 + wbi 签名。裸流 URL 有
@@ -522,7 +519,7 @@ func (p *BilibiliPlugin) emit(m *bilibiliMeta, streamURL string, reqHeader http.
 		title = lang.T("B 站视频", "Bilibili video")
 	}
 	res := sdk.MediaInfo{
-		Id:             newID(sign),
+		Id:             sdk.NewID(),
 		Url:            canonical,
 		UrlSign:        sign,
 		CoverUrl:       m.CoverURL,
@@ -549,5 +546,5 @@ func (p *BilibiliPlugin) emit(m *bilibiliMeta, streamURL string, reqHeader http.
 		Played:         true, // 流过代理 = 用户已播放
 		OtherData:      other,
 	}
-	p.bridge.Send("newResources", res)
+	p.bridge.Report(res)
 }

@@ -3,8 +3,6 @@
 package adapters
 
 import (
-	"bytes"
-	"io"
 	"sync"
 
 	"github.com/unijogger/keep-downloader/internal/sdk"
@@ -31,6 +29,9 @@ func All() []sdk.Plugin {
 	return out
 }
 
+// maxBody 是读正文时的上限。接口与网页到不了这么大; 视频流不读正文。
+const maxBody = 32 << 20
+
 // claimMu 让 claim 里的查与记成为一步。
 var claimMu sync.Mutex
 
@@ -45,9 +46,4 @@ func claim(b *sdk.Bridge, key string) bool {
 	}
 	b.MarkMedia(key)
 	return true
-}
-
-// restoreBody 用读出的正文重建一个可读流, 读完正文后交还给浏览器时使用。
-func restoreBody(body []byte) io.ReadCloser {
-	return io.NopCloser(bytes.NewReader(body))
 }

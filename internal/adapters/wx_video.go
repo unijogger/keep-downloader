@@ -1,4 +1,4 @@
-// wx_video.go —— 微信视频号 plugin (Category: Specific).
+// wx_video.go —— 微信视频号适配器。
 //
 // 职责:
 //   - OnResponse: 拦 finder.video.qq.com (视频流) / channels.weixin.qq.com (页面壳) /
@@ -262,14 +262,29 @@ func init() {
 	Register(&WxVideoPlugin{})
 }
 
-func (p *WxVideoPlugin) Name() string                 { return "wx_video" }
-func (p *WxVideoPlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+var wxVideoInfo = sdk.Info{
+	Name:     "wx_video",
+	Title:    sdk.Text{ZH: "微信视频号", EN: "WeChat Channels"},
+	Desc:     sdk.Text{ZH: "视频与图集", EN: "Videos and image posts"},
+	Platform: "wechat",
+	Source:   sdk.Text{ZH: "微信", EN: "WeChat"},
+	Examples: []string{
+		"https://channels.weixin.qq.com/web/pages/feed",
+		"https://finder.video.qq.com/251/20302/stodownload",
+		"https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/virtual_svg-icons-register.publish.js",
+	},
+	Sites:      []string{"weixin.qq.com"},
+	MediaSites: []string{"channels.weixin.qq.com", "video.qq.com"},
+}
+
+func (*WxVideoPlugin) Info() sdk.Info { return wxVideoInfo }
+
 func (p *WxVideoPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 // Matches 接微信视频号生态 host + 注入回报路径 /keep-downloader/wechat (按 type=1|2 路由).
 // /keep-downloader/wechat 也会被 wx_article 接 (type=3|4), 两 plugin 按 type 互斥分发.
 func (p *WxVideoPlugin) Matches(host, path string) bool {
-	if strings.Contains(host, "qq.com") && strings.Contains(path, "/keep-downloader/wechat") {
+	if sdk.OnSite(host, "qq.com") && strings.Contains(path, "/keep-downloader/wechat") {
 		return true
 	}
 	if strings.HasSuffix(host, ".video.qq.com") {
@@ -285,7 +300,7 @@ func (p *WxVideoPlugin) Matches(host, path string) bool {
 }
 
 func (p *WxVideoPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-	if strings.Contains(r.Host, "qq.com") && strings.Contains(r.URL.Path, "/keep-downloader/wechat") {
+	if sdk.OnSite(r.Host, "qq.com") && strings.Contains(r.URL.Path, "/keep-downloader/wechat") {
 		switch r.URL.Query().Get("type") {
 		case "1":
 			return p.handleWechatRequest(r, ctx)
@@ -329,7 +344,7 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 
 	classify, _ := p.bridge.TypeSuffix(resp.Header.Get("Content-Type"))
 	// 单张图片响应仍不单独报出。图集通过 feed 元数据作为一条条目报出。
-	// 返回 resp (非 nil) = 接管, 宿主不再调度后续插件; 不 Send 即丢弃.
+	// 返回 resp (非 nil) = 接管, 宿主不再调度后续插件; 不报出即丢弃.
 	if classify == "image" {
 		return resp
 	}
@@ -338,11 +353,9 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 			return nil
 		}
 
-		// Send videoPlayed event to mark this video as played
+		// 播放到的视频记为看过。
 		videoUrl := resp.Request.URL.String()
-		go p.bridge.Send("videoPlayed", map[string]string{
-			"Url": videoUrl,
-		})
+		safeGo(func() { p.bridge.MarkPlayed(videoUrl) })
 
 		return resp
 	}
@@ -432,7 +445,8 @@ func (p *WxVideoPlugin) handleWechatRequest(r *http.Request, ctx *goproxy.ProxyC
 		return r, buildEmptyResponse(r)
 	}
 
-	go p.handleMedia(body, r.URL.Query().Get("viewed") == "1")
+	viewed := r.URL.Query().Get("viewed") == "1"
+	safeGo(func() { p.handleMedia(body, viewed) })
 
 	return r, buildEmptyResponse(r)
 }
@@ -454,7 +468,7 @@ func (p *WxVideoPlugin) handleWechatCommentRequest(r *http.Request, ctx *goproxy
 			[]byte(time.Now().Format(time.RFC3339Nano)+"\n"), 0640)
 	}
 
-	go p.handleWechatComments(body)
+	safeGo(func() { p.handleWechatComments(body) })
 
 	return r, buildEmptyResponse(r)
 }
@@ -554,10 +568,6 @@ func (p *WxVideoPlugin) handleWechatComments(body []byte) {
 	if externalID == "" {
 		log.Printf("【wx_video/comments】 abort: externalID 取不到 (obj=%v, reqJson_present=%v) — WX 是不是又改了 schema?",
 			obj != nil, data["reqJson"] != nil)
-		return
-	}
-	if p.bridge.EnrichBySession == nil {
-		log.Printf("【wx_video/comments】 abort: Bridge.EnrichBySession 未注入 (externalID=%s)", externalID)
 		return
 	}
 	enrichment := sdk.CommentEnrichment{}
@@ -684,7 +694,7 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 		return
 	}
 
-	id := newID(urlSign)
+	id := sdk.NewID()
 	// 同一条视频再次渲染时地址里的签名会变, 按地址去重挡不住, 另给出视频自己的主键。
 	contentKey := ""
 	if feedID := wxFeedID(result); feedID != "" {
@@ -1001,15 +1011,10 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 	if !claim(p.bridge, urlSign) {
 		return
 	}
-	go func(res sdk.MediaInfo) {
-		p.bridge.Send("newResources", res)
-	}(res)
+	safeGo(func() { p.bridge.Report(res) })
 }
 
 func (p *WxVideoPlugin) captureGallery(feed, desc map[string]interface{}, media []interface{}, viewed bool) {
-	if p.bridge.SaveContent == nil {
-		return
-	}
 	var images []string
 	for _, item := range media {
 		m, ok := item.(map[string]interface{})
@@ -1090,11 +1095,11 @@ func (p *WxVideoPlugin) captureGallery(feed, desc map[string]interface{}, media 
 	// 图集的 getter 在推荐流预载时也会被调用, 这时报出的条目不算看过;
 	// 只有图片播放器激活时 (galleryViewed) 才是用户真正打开了这个图集。
 	if newGallery {
-		p.bridge.Send("newResources", res)
+		p.bridge.Report(res)
 	}
 	if viewed {
 		res.Played = true
-		p.bridge.Send("galleryViewed", res)
+		p.bridge.ReportViewed(res)
 	}
 }
 

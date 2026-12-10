@@ -84,7 +84,7 @@ func TestOldSiteSwitchesIgnored(t *testing.T) {
 		t.Errorf("old switches were written back: %s", b)
 	}
 
-	a := newTestApp(t, fakeAdapter{}, newWebpagePlugin())
+	a := newTestApp(t, fakeAdapter{}, newWebpagePlugin(nil))
 	var names []string
 	for _, p := range a.stateView().Adapters {
 		names = append(names, p.Name)

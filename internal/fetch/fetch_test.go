@@ -154,7 +154,7 @@ func TestWxVideoURL(t *testing.T) {
 func TestSaveCookies(t *testing.T) {
 	sdk.SetDataDir(t.TempDir())
 	defer sdk.SetDataDir("")
-	SaveCookies("youtube", "SID=abc; HSID=def; bad; =x")
+	SaveCookies("youtube", "youtube.com", "SID=abc; HSID=def; bad; =x")
 	path, _ := cookiesPath("youtube")
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -201,13 +201,7 @@ func TestChecksumFor(t *testing.T) {
 	}
 }
 
-func TestErrHints(t *testing.T) {
-	if h := youtubeErrHint("ERROR: Sign in to confirm you’re not a bot"); !strings.Contains(h, "登录 YouTube") {
-		t.Errorf("youtube hint = %s", h)
-	}
-	if h := bilibiliErrHint("ERROR: code -352"); !strings.Contains(h, "风控") {
-		t.Errorf("bilibili hint = %s", h)
-	}
+func TestLastErrorLine(t *testing.T) {
 	if h := lastErrorLine("line\nERROR: real reason\nmore"); h != "ERROR: real reason" {
 		t.Errorf("last error = %s", h)
 	}

@@ -1,4 +1,4 @@
-// xiaohongshu.go —— 小红书适配器 (Category: Specific)。
+// xiaohongshu.go —— 小红书适配器。
 //
 // 旁路嗅探 `edith.xiaohongshu.com/api/sns/web/v1/feed`（SPA 内点进笔记时发的笔记详情
 // JSON），一条 note = 一个条目，自成一体：
@@ -20,7 +20,6 @@ package adapters
 import (
 	"encoding/json"
 	"html"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -29,7 +28,6 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 )
 
 type XiaohongshuPlugin struct {
@@ -38,8 +36,18 @@ type XiaohongshuPlugin struct {
 
 func init() { Register(&XiaohongshuPlugin{}) }
 
-func (p *XiaohongshuPlugin) Name() string                 { return "xiaohongshu" }
-func (p *XiaohongshuPlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+var xiaohongshuInfo = sdk.Info{
+	Name:       "xiaohongshu",
+	Title:      sdk.Text{ZH: "小红书", EN: "Xiaohongshu"},
+	Desc:       sdk.Text{ZH: "打开过的图文笔记与视频笔记", EN: "Image and video notes you open"},
+	Platform:   "xiaohongshu",
+	Examples:   []string{"https://edith.xiaohongshu.com/api/sns/web/v1/feed"},
+	Sites:      []string{"xiaohongshu.com"},
+	MediaSites: []string{"xiaohongshu.com", "xhscdn.com"},
+}
+
+func (*XiaohongshuPlugin) Info() sdk.Info { return xiaohongshuInfo }
+
 func (p *XiaohongshuPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 func (p *XiaohongshuPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -47,7 +55,7 @@ func (p *XiaohongshuPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*
 }
 
 func (p *XiaohongshuPlugin) Matches(host, path string) bool {
-	return strings.Contains(host, "xiaohongshu.com")
+	return sdk.OnSite(host, "xiaohongshu.com")
 }
 
 func (p *XiaohongshuPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
@@ -60,8 +68,7 @@ func (p *XiaohongshuPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCt
 	if !isFeed && !isComment {
 		return nil
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body = restoreBody(body) // 务必 restore 给浏览器
+	body, err := sdk.ReadBody(resp, maxBody)
 	if err != nil {
 		return nil
 	}
@@ -320,9 +327,6 @@ func normalizeXhsComments(raw []map[string]interface{}) []map[string]interface{}
 // handleComments 把评论缝到同一条笔记 (按 note_id/externalID, 走 EnrichBySession)。
 // 与 wx_video 同一机制。
 func (p *XiaohongshuPlugin) handleComments(noteID string, body []byte) {
-	if p.bridge.EnrichBySession == nil {
-		return
-	}
 	raw := parseXhsComments(body)
 	if noteID == "" {
 		// 兜底: request 无 note_id 时从首条评论取。
@@ -368,10 +372,7 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 		other["location"] = n.Location
 	}
 
-	id, err := gonanoid.New()
-	if err != nil {
-		id = noteSign
-	}
+	id := sdk.NewID()
 
 	if n.Type == "video" && n.VideoURL != "" {
 		res := sdk.MediaInfo{
@@ -405,7 +406,7 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 			Played:         played,
 			OtherData:      other,
 		}
-		p.bridge.Send("newResources", res)
+		p.bridge.Report(res)
 		return
 	}
 
@@ -437,8 +438,6 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 		Played:         played,
 		OtherData:      other,
 	}
-	if p.bridge.SaveContent != nil {
-		p.bridge.SaveContent(res.Id, []byte(buildXhsHTML(body, n.Images)))
-	}
-	p.bridge.Send("newResources", res)
+	p.bridge.SaveContent(res.Id, []byte(buildXhsHTML(body, n.Images)))
+	p.bridge.Report(res)
 }

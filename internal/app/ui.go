@@ -397,10 +397,13 @@ func (a *App) localOrigin(origin string) bool {
 	return a.localHost(strings.TrimPrefix(origin, "http://"))
 }
 
-// adapterView 是设置里列出的专用插件。界面按 name 显示各语言的名称与说明, title 是没有翻译时的名称。
+// adapterView 是设置里列出的专用插件。platform 与 source 是它的条目的来源标签与显示名。
 type adapterView struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
+	Name     string   `json:"name"`
+	Title    sdk.Text `json:"title"`
+	Desc     sdk.Text `json:"desc"`
+	Platform string   `json:"platform"`
+	Source   sdk.Text `json:"source"`
 }
 
 type stateView struct {
@@ -449,14 +452,15 @@ func (a *App) stateView() stateView {
 		DefaultMITMRules: defaultMITMRules,
 	}
 	for _, p := range a.adapters {
-		if p.Category() == sdk.CategoryGeneric {
+		info := p.Info()
+		if info.Generic {
 			continue // 通用网页与其它资源不是专用插件
 		}
-		title := p.Name()
-		if t, ok := p.(sdk.Titled); ok {
-			title = t.Title()
+		view := adapterView{Name: info.Name, Title: info.Title, Desc: info.Desc, Platform: info.Platform, Source: info.Source}
+		if view.Source == (sdk.Text{}) {
+			view.Source = info.Title
 		}
-		v.Adapters = append(v.Adapters, adapterView{Name: p.Name(), Title: title})
+		v.Adapters = append(v.Adapters, view)
 	}
 	a.mu.Lock()
 	v.Trusted = a.trusted

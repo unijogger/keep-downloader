@@ -1,4 +1,4 @@
-// douyin.go —— 抖音视频适配器 (Category: Specific): 元数据增强 + 列出播放过的视频.
+// douyin.go —— 抖音视频适配器: 元数据增强 + 列出播放过的视频.
 //
 // 设计 (已对照实际流量校验):
 //  1. feed / detail JSON 流过 → 解析每个 aweme, 缓存 {元数据 + uri + 所有清晰度档的 CDN token}。
@@ -20,7 +20,6 @@ package adapters
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -31,7 +30,6 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 )
 
 type DouyinPlugin struct {
@@ -49,8 +47,21 @@ func init() {
 	})
 }
 
-func (p *DouyinPlugin) Name() string                 { return "douyin" }
-func (p *DouyinPlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+var douyinInfo = sdk.Info{
+	Name:     "douyin",
+	Title:    sdk.Text{ZH: "抖音", EN: "Douyin"},
+	Desc:     sdk.Text{ZH: "播放过的视频", EN: "Videos you play"},
+	Platform: "douyin",
+	Examples: []string{
+		"https://www.douyin.com/aweme/v1/web/aweme/detail/",
+		"https://v26-web.douyinvod.com/video/tos/x",
+	},
+	Sites:      []string{"douyin.com"},
+	MediaSites: []string{"douyin.com", "douyinvod.com"},
+}
+
+func (*DouyinPlugin) Info() sdk.Info { return douyinInfo }
+
 func (p *DouyinPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 func (p *DouyinPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -59,10 +70,10 @@ func (p *DouyinPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.
 
 // Matches 接两类: ① 抖音元数据 JSON 接口 (缓存) ② 视频流 (douyinvod CDN / play 回退, 命中即发)。
 func (p *DouyinPlugin) Matches(host, path string) bool {
-	if strings.Contains(host, "douyinvod.com") {
+	if sdk.OnSite(host, "douyinvod.com") {
 		return true // 视频流
 	}
-	if !strings.Contains(host, "douyin.com") {
+	if !sdk.OnSite(host, "douyin.com", "iesdouyin.com") {
 		return false
 	}
 	return strings.Contains(path, "/aweme/v1/play") || // 播放回退链 (带 video_id=uri)
@@ -80,7 +91,7 @@ func (p *DouyinPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *h
 	rawURL := resp.Request.URL.String()
 
 	// 视频流: **不读 body** (视频可能上百 MB)。只用 URL 关联缓存的元数据。
-	if strings.Contains(host, "douyinvod.com") || strings.Contains(path, "/aweme/v1/play") {
+	if sdk.OnSite(host, "douyinvod.com") || strings.Contains(path, "/aweme/v1/play") {
 		if meta := p.lookupStream(rawURL, path); meta != nil {
 			// 带上浏览器播放这段流时的原始请求头 (Referer/UA/Cookie/Range 等)。保存时
 			// 重新下载签名 CDN 直链, 缺这些头会被 douyinvod 判非法来源退 403。
@@ -96,8 +107,7 @@ func (p *DouyinPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *h
 	if resp.Body == nil || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json") {
 		return nil
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body = restoreBody(body)
+	body, err := sdk.ReadBody(resp, maxBody)
 	if err == nil {
 		safeGo(func() { p.handleMeta(body) })
 	}
@@ -257,9 +267,7 @@ func (p *DouyinPlugin) emit(m *douyinMeta, streamURL string, reqHeader http.Head
 	// 原始请求头 JSON, 保存时由下载器回放 (Range 跳过, 由下载器自己管)。
 	// 无头也不阻断: 下载器回退默认 UA, 以 URL origin 作 Referer。
 	if len(reqHeader) > 0 {
-		if hb, err := json.Marshal(reqHeader); err == nil {
-			other["headers"] = string(hb)
-		}
+		other[sdk.OtherKeyHeaders] = sdk.HeadersJSON(reqHeader)
 	}
 	// 视频要点(章节)+ 整片摘要 → OtherData["chapters"] / ["chapter_abstract"]。
 	if len(m.Chapters) > 0 {
@@ -276,7 +284,7 @@ func (p *DouyinPlugin) emit(m *douyinMeta, streamURL string, reqHeader http.Head
 		downloadURL = m.DownloadURL
 	}
 	res := sdk.MediaInfo{
-		Id:             newID(sign),
+		Id:             sdk.NewID(),
 		Url:            downloadURL, // 合并轨下载地址(含音频); 回退实际流过的 streamURL
 		UrlSign:        sign,
 		CoverUrl:       m.CoverURL,
@@ -300,14 +308,7 @@ func (p *DouyinPlugin) emit(m *douyinMeta, streamURL string, reqHeader http.Head
 		Played:         true, // 流过代理 = 用户已播放
 		OtherData:      other,
 	}
-	p.bridge.Send("newResources", res)
-}
-
-func newID(fallback string) string {
-	if id, err := gonanoid.New(); err == nil {
-		return id
-	}
-	return fallback
+	p.bridge.Report(res)
 }
 
 // ---- aweme 元数据解析 (纯, 可测) ------------------------------------

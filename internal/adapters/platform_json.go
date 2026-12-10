@@ -7,7 +7,10 @@
 // 设计: 只读 map[string]interface{} (json.Unmarshal 默认产物), 不引第三方 JSONPath 库.
 package adapters
 
-import "log"
+import (
+	"log"
+	"runtime/debug"
+)
 
 // safeGo 在带 panic 兜底的 goroutine 里跑 fn。插件抓取逻辑 (JSON 解析等) 万一 panic,
 // 绝不能拖垮整个进程 —— 进程崩溃时来不及恢复系统代理, 系统代理会停在已退出程序的端口, 用户断网。
@@ -16,7 +19,7 @@ func safeGo(fn func()) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[plugin] recovered goroutine panic: %v", r)
+				log.Printf("[plugin] recovered goroutine panic: %v\n%s", r, debug.Stack())
 			}
 		}()
 		fn()

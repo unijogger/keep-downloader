@@ -139,11 +139,10 @@ func TestParseXhsComments(t *testing.T) {
 func TestXhsCommentEnrich(t *testing.T) {
 	var gotID string
 	var gotComments []map[string]interface{}
-	p := &XiaohongshuPlugin{bridge: &sdk.Bridge{
-		EnrichBySession: func(externalID string, e sdk.CommentEnrichment) {
-			gotID, gotComments = externalID, e.Comments
-		},
-	}}
+	p := &XiaohongshuPlugin{bridge: newTestBridge(nil)}
+	p.bridge.EnrichBySession = func(externalID string, e sdk.CommentEnrichment) {
+		gotID, gotComments = externalID, e.Comments
+	}
 	// note_id 来自 request query。
 	p.handleComments("65000002", []byte(`{"data":{"comments":[{"content":"好"}]}}`))
 	if gotID != "65000002" || len(gotComments) != 1 {

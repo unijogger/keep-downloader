@@ -318,12 +318,13 @@ func TestYoutubeCommentsEnrichOnce(t *testing.T) {
 		e  sdk.CommentEnrichment
 	}
 	p := &YoutubePlugin{idIndex: map[string]*youtubeMeta{}, commentsSent: map[string]bool{}}
-	p.bridge = &sdk.Bridge{EnrichBySession: func(id string, e sdk.CommentEnrichment) {
+	p.bridge = newTestBridge(nil)
+	p.bridge.EnrichBySession = func(id string, e sdk.CommentEnrichment) {
 		enriched = append(enriched, struct {
 			id string
 			e  sdk.CommentEnrichment
 		}{id, e})
-	}}
+	}
 
 	// 无 lastVideoID → 不 enrich。
 	p.handleComments(b)

@@ -1,4 +1,4 @@
-// youtube.go —— YouTube 视频适配器 (Category: Specific): 列出播放过的视频 + 元数据。
+// youtube.go —— YouTube 视频适配器: 列出播放过的视频 + 元数据。
 //
 // 播放时 googlevideo 流过代理, 本适配器截下签名流 URL 并关联元数据再报出。ExternalID 取 videoId。
 //
@@ -26,8 +26,6 @@ package adapters
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -55,18 +53,25 @@ func init() {
 	Register(&YoutubePlugin{idIndex: map[string]*youtubeMeta{}, commentsSent: map[string]bool{}})
 }
 
-// logf 把诊断信息写进外壳的日志; 无 bridge.Log 时回退 stdlib log。
-func (p *YoutubePlugin) logf(format string, args ...interface{}) {
-	msg := fmt.Sprintf(format, args...)
-	if p.bridge != nil && p.bridge.Log != nil {
-		p.bridge.Log(msg)
-		return
-	}
-	log.Printf("%s", msg)
+func (p *YoutubePlugin) logf(format string, args ...any) { p.bridge.Log(fmt.Sprintf(format, args...)) }
+
+var youtubeInfo = sdk.Info{
+	Name:     "youtube",
+	Title:    sdk.Text{ZH: "YouTube", EN: "YouTube"},
+	Desc:     sdk.Text{ZH: "播放过的视频与字幕", EN: "Videos you play, with subtitles"},
+	Platform: "youtube",
+	Examples: []string{
+		"https://www.youtube.com/watch",
+		"https://www.youtube.com/youtubei/v1/player",
+		"https://youtubei.googleapis.com/youtubei/v1/player",
+		"https://rr1---sn-abc.googlevideo.com/videoplayback",
+	},
+	Sites:      []string{"youtube.com"},
+	MediaSites: []string{"youtube.com", "googlevideo.com"},
 }
 
-func (p *YoutubePlugin) Name() string                 { return "youtube" }
-func (p *YoutubePlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+func (*YoutubePlugin) Info() sdk.Info { return youtubeInfo }
+
 func (p *YoutubePlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 func (p *YoutubePlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -75,20 +80,17 @@ func (p *YoutubePlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http
 
 // Matches 接两类：① googlevideo 视频/音频流 (命中即发) ② YouTube 元数据 (player API / watch 页 / shorts，缓存)。
 func (p *YoutubePlugin) Matches(host, path string) bool {
-	if strings.Contains(host, "googlevideo.com") {
+	if sdk.OnSite(host, "googlevideo.com") {
 		return true // 视频/音频流
 	}
-	// InnerTube player 端点可能落在 www.youtube.com 或备用 youtubei.googleapis.com —— 按 path 匹配, 不限 host。
-	if strings.Contains(path, "/youtubei/v1/player") {
+	// InnerTube 的接口在 youtube.com, 也可能在备用的 youtubei.googleapis.com; 嵌在别的网页里的播放器用 youtube-nocookie.com。
+	if sdk.OnSite(host, "youtube.com", "youtube-nocookie.com", "youtubei.googleapis.com") &&
+		(strings.Contains(path, "/youtubei/v1/player") ||
+			strings.Contains(path, "/youtubei/v1/next") || // 评论源 (首屏 + continuation)
+			strings.Contains(path, "/youtubei/v1/get_watch")) { // SPA 切歌打包端点 (电台/Mix 接龙, 内嵌 playerResponse)
 		return true
 	}
-	if strings.Contains(path, "/youtubei/v1/next") { // 评论源 (首屏 + continuation)
-		return true
-	}
-	if strings.Contains(path, "/youtubei/v1/get_watch") { // SPA 切歌打包端点 (电台/Mix 接龙, 内嵌 playerResponse)
-		return true
-	}
-	if !strings.Contains(host, "youtube.com") {
+	if !sdk.OnSite(host, "youtube.com") {
 		return false
 	}
 	return path == "/watch" || // watch 页 HTML (首屏内嵌 ytInitialPlayerResponse, 实测元数据主来源)
@@ -104,7 +106,7 @@ func (p *YoutubePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 	rawURL := resp.Request.URL.String()
 
 	// 视频/音频流：**不读 body** (可能上百 MB)。只用 URL 的 `id` 关联缓存的元数据。
-	if strings.Contains(host, "googlevideo.com") {
+	if sdk.OnSite(host, "googlevideo.com") {
 		if !strings.Contains(path, "/videoplayback") {
 			return nil
 		}
@@ -123,9 +125,9 @@ func (p *YoutubePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 
 	// 顺带把浏览器发往 youtube.com 的登录 cookie 刷进本地 cookies.txt (供 yt-dlp 下载过反爬)。
 	// 内容变化才写; cookie 只存在本地文件里, 不进 MediaInfo。
-	if strings.Contains(host, "youtube.com") && p.bridge != nil && p.bridge.SaveYouTubeCookies != nil {
+	if sdk.OnSite(host, "youtube.com") {
 		if c := resp.Request.Header.Get("Cookie"); ytCookieLooksAuthed(c) {
-			p.bridge.SaveYouTubeCookies(c)
+			p.bridge.SaveCookies("youtube.com", c)
 		}
 	}
 
@@ -138,8 +140,7 @@ func (p *YoutubePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 
 	// 评论源 /youtubei/v1/next：解析 commentEntityPayload → EnrichBySession 归属到 lastVideoID。
 	if strings.Contains(path, "/youtubei/v1/next") {
-		body, err := io.ReadAll(resp.Body)
-		resp.Body = restoreBody(body)
+		body, err := sdk.ReadBody(resp, maxBody)
 		if err == nil {
 			safeGo(func() { p.handleComments(body) })
 		}
@@ -150,8 +151,7 @@ func (p *YoutubePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 	// (实测: 切歌在 整页/watch、/v1/player、get_watch 三种形态间随机切换, 前两种
 	// 已覆盖, 漏这种导致接龙歌曲列不出来)。响应打包 playerResponse (+watchNext), 深搜提取。
 	if strings.Contains(path, "/youtubei/v1/get_watch") {
-		body, err := io.ReadAll(resp.Body)
-		resp.Body = restoreBody(body)
+		body, err := sdk.ReadBody(resp, maxBody)
 		if err == nil {
 			safeGo(func() { p.handleGetWatch(body) })
 		}
@@ -163,8 +163,7 @@ func (p *YoutubePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 	if !isPlayer && !isHTML {
 		return nil
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body = restoreBody(body)
+	body, err := sdk.ReadBody(resp, maxBody)
 	if err != nil {
 		return nil
 	}
@@ -690,9 +689,6 @@ func findYoutubeMapWithKey(o interface{}, key string) map[string]interface{} {
 // handleComments 解析 /youtubei/v1/next 的 commentEntityPayload → 归属 lastVideoID → EnrichBySession。
 // 只取每个视频首屏一次 (与 wx_video 快照语义一致): 后续翻页 continuation 忽略。
 func (p *YoutubePlugin) handleComments(body []byte) {
-	if p.bridge == nil || p.bridge.EnrichBySession == nil {
-		return
-	}
 	comments := parseYoutubeComments(body)
 	if len(comments) == 0 {
 		return // 该 next 响应不含评论 (up-next / 其它 continuation)
@@ -763,9 +759,7 @@ func (p *YoutubePlugin) emit(m *youtubeMeta, streamURL string, reqHeader http.He
 	}
 	// 原始请求头 JSON, 保存时由下载器回放 (Range 跳过, 由下载器自己管)。
 	if len(reqHeader) > 0 {
-		if hb, err := json.Marshal(reqHeader); err == nil {
-			other["headers"] = string(hb)
-		}
+		other[sdk.OtherKeyHeaders] = sdk.HeadersJSON(reqHeader)
 	}
 	// 下载地址: 用 CanonicalURL (watch?v=…) —— YouTube 文件下载走 yt-dlp (本适配器的 Fetch),
 	// 由 yt-dlp 负责 SABR/403/DASH 合流。裸流 URL (streamURL=SABR /
@@ -779,7 +773,7 @@ func (p *YoutubePlugin) emit(m *youtubeMeta, streamURL string, reqHeader http.He
 		title = lang.T("YouTube 视频", "YouTube video")
 	}
 	res := sdk.MediaInfo{
-		Id:             newID(sign),
+		Id:             sdk.NewID(),
 		Url:            downloadURL,
 		UrlSign:        sign,
 		CoverUrl:       m.CoverURL,
@@ -802,5 +796,5 @@ func (p *YoutubePlugin) emit(m *youtubeMeta, streamURL string, reqHeader http.He
 		Played:         true, // 流过代理 = 用户已播放
 		OtherData:      other,
 	}
-	p.bridge.Send("newResources", res)
+	p.bridge.Report(res)
 }

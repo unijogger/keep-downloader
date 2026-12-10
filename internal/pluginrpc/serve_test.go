@@ -87,9 +87,9 @@ func (h *fakeHost) Progress(a *FakeProgressArgs, _ *Empty) error {
 // testAdapter 覆盖协议里每一种返回情形。
 type testAdapter struct{ bridge *sdk.Bridge }
 
-func (t *testAdapter) Name() string                   { return "test" }
-func (t *testAdapter) Title() string                  { return "测试" }
-func (t *testAdapter) Category() sdk.Category         { return sdk.CategorySpecific }
+func (t *testAdapter) Info() sdk.Info {
+	return sdk.Info{Name: "test", Title: sdk.Text{ZH: "测试", EN: "Test"}, Platform: "test"}
+}
 func (t *testAdapter) Matches(host, path string) bool { return host == "example.com" }
 func (t *testAdapter) SetBridge(b *sdk.Bridge)        { t.bridge = b }
 func (t *testAdapter) OnRequest(r *http.Request, _ *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -112,7 +112,7 @@ func (t *testAdapter) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *http
 	case "/peek":
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body = io.NopCloser(strings.NewReader(string(b)))
-		t.bridge.Send("newResources", sdk.MediaInfo{Id: "m1", OtherData: map[string]string{"k": "v"}})
+		t.bridge.Report(sdk.MediaInfo{Id: "m1", OtherData: map[string]string{"k": "v"}})
 		return nil
 	}
 	resp.Header.Set("X-Seen", "1")
@@ -134,7 +134,7 @@ func startPlugin(t *testing.T, list []sdk.Plugin) (plugin *rpc.Client, h *fakeHo
 	t.Helper()
 	pr, pw := io.Pipe()
 	go func() {
-		err := Serve(Config{Token: "tok", Version: "1.2.3", Stdout: pw, ConnectTimeout: 5 * time.Second}, list)
+		err := Serve(Config{Token: "tok", Stdout: pw, ConnectTimeout: 5 * time.Second}, list)
 		if err != nil {
 			t.Logf("Serve: %v", err)
 		}

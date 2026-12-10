@@ -44,7 +44,6 @@ func main() {
 
 	err := pluginrpc.Serve(pluginrpc.Config{
 		Token:    os.Getenv("PROXY_PLUGIN_TOKEN"),
-		Version:  version,
 		Stdout:   os.Stdout,
 		ToolDirs: toolDirs(home),
 		OnReady:  checkWeChat,

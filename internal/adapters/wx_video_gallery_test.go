@@ -11,14 +11,7 @@ func TestWxVideoGalleryUsesOneArticleCapture(t *testing.T) {
 	var events []sdk.MediaInfo
 	bridge := newTestBridge(&events)
 	var viewed sdk.MediaInfo
-	send := bridge.Send
-	bridge.Send = func(event string, data interface{}) {
-		if event == "galleryViewed" {
-			viewed = data.(sdk.MediaInfo)
-			return
-		}
-		send(event, data)
-	}
+	bridge.ReportViewed = func(m sdk.MediaInfo) { viewed = m }
 	var savedID, savedHTML string
 	bridge.SaveContent = func(id string, content []byte) {
 		savedID, savedHTML = id, string(content)

@@ -18,7 +18,6 @@ func TestConcurrentStreamsListOnce(t *testing.T) {
 		{"mediaType":4,"url":"https://finder.video.qq.com/251/20302/stodownload?encfilekey=K&token=t"}]}}`)
 	for name, emitter := range map[string]func(*sdk.Bridge) func(){
 		"youtube": func(b *sdk.Bridge) func() {
-			b.Log = func(string) {}
 			p, m := &YoutubePlugin{bridge: b}, &youtubeMeta{VideoID: "v", Title: "t", CanonicalURL: "https://www.youtube.com/watch?v=v"}
 			return func() { p.emit(m, "https://x.googlevideo.com/videoplayback?id=1", h) }
 		},
@@ -27,7 +26,6 @@ func TestConcurrentStreamsListOnce(t *testing.T) {
 			return func() { p.emit(m, "https://v.douyinvod.com/a", h) }
 		},
 		"bilibili": func(b *sdk.Bridge) func() {
-			b.Log = func(string) {}
 			p, m := &BilibiliPlugin{bridge: b}, &bilibiliMeta{Bvid: "BV1"}
 			return func() { p.emit(m, "https://upos.bilivideo.com/a", h) }
 		},

@@ -12,12 +12,12 @@ import (
 // 播放或打开了它时设 Played, 页面预载时报出的保持 false。抖音、哔哩哔哩、YouTube 在视频流
 // 经过代理时才报出, LinkedIn 只看打开的个人主页, 各自的测试里已经检查; 这里检查其余的。
 
-// recordingBridge 按事件名记下 Send 的条目; 有些适配器在后台 goroutine 里发送。
+// recordingBridge 记下报出的条目与报出的方式; 有些适配器在后台 goroutine 里报出。
 func recordingBridge() (*sdk.Bridge, chan [2]any) {
 	ch := make(chan [2]any, 8)
 	b := newTestBridge(new([]sdk.MediaInfo))
-	b.Send = func(event string, data interface{}) { ch <- [2]any{event, data} }
-	b.GetResType = func(string) (bool, bool) { return true, true }
+	b.Report = func(m sdk.MediaInfo) { ch <- [2]any{"Report", m} }
+	b.ReportViewed = func(m sdk.MediaInfo) { ch <- [2]any{"ReportViewed", m} }
 	return b, ch
 }
 
@@ -83,20 +83,19 @@ func TestWxArticleIsPlayed(t *testing.T) {
 		`<h1 id="activity-name">一篇文章</h1><div id="js_content"><p>正文</p></div></body></html>`)
 	p.handleWechatArticle(req, page, page)
 	event, m := nextSent(t, ch)
-	if event != "newResources" || m.Classify != "article" || !m.Played {
+	if event != "Report" || m.Classify != "article" || !m.Played {
 		t.Fatalf("article should count as opened: %s %+v", event, m)
 	}
 }
 
-// 视频号的视频在渲染时就报出 (推荐流会预载), 不算看过, 播放时另由 videoPlayed 标记;
-// 图集预载时报出的不算看过, 图片播放器激活时的 galleryViewed 才算。
+// 视频号的视频在渲染时就报出 (推荐流会预载), 不算看过, 播放时另由 MarkPlayed 标记;
+// 图集预载时报出的不算看过, 图片播放器激活时的 ReportViewed 才算。
 func TestWxVideoPlayedOnlyWhenViewed(t *testing.T) {
 	b, ch := recordingBridge()
-	b.SaveContent = func(string, []byte) {}
 	p := &WxVideoPlugin{bridge: b}
 	p.handleMedia([]byte(`{"objectDesc":{"mediaType":4,"description":"一段视频","media":[
 		{"mediaType":4,"url":"https://finder.video.qq.com/251/20302/stodownload?encfilekey=K&token=t"}]}}`), false)
-	if event, m := nextSent(t, ch); event != "newResources" || m.Classify != "video" || m.Played {
+	if event, m := nextSent(t, ch); event != "Report" || m.Classify != "video" || m.Played {
 		t.Fatalf("rendered video should not count as played yet: %s %+v", event, m)
 	}
 
@@ -104,11 +103,11 @@ func TestWxVideoPlayedOnlyWhenViewed(t *testing.T) {
 		"objectDesc":{"mediaType":2,"description":"图集","media":[
 			{"mediaType":9,"url":"https://finder.video.qq.com/251/20304/stodownload?token=one"}]}}`)
 	p.handleMedia(gallery, false)
-	if event, m := nextSent(t, ch); event != "newResources" || m.Played {
+	if event, m := nextSent(t, ch); event != "Report" || m.Played {
 		t.Fatalf("preloaded gallery should not count as viewed: %s %+v", event, m)
 	}
 	p.handleMedia(gallery, true)
-	if event, m := nextSent(t, ch); event != "galleryViewed" || !m.Played {
+	if event, m := nextSent(t, ch); event != "ReportViewed" || !m.Played {
 		t.Fatalf("viewed gallery should count as viewed: %s %+v", event, m)
 	}
 }

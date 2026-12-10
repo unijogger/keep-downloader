@@ -2,24 +2,21 @@ package adapters
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"html"
-	"io"
-	"log"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 	"github.com/unijogger/keep-downloader/internal/adapters/linkedinprofile"
 	"github.com/unijogger/keep-downloader/internal/lang"
 	"github.com/unijogger/keep-downloader/internal/sdk"
@@ -57,9 +54,24 @@ type linkedinItem struct {
 
 func init() { Register(&LinkedInPlugin{}) }
 
-func (*LinkedInPlugin) Name() string                   { return "linkedin_profile" }
-func (*LinkedInPlugin) Title() string                  { return "LinkedIn 个人主页" }
-func (*LinkedInPlugin) Category() sdk.Category         { return sdk.CategorySpecific }
+var linkedinInfo = sdk.Info{
+	Name:     "linkedin_profile",
+	Title:    sdk.Text{ZH: "LinkedIn 个人主页", EN: "LinkedIn profiles"},
+	Desc:     sdk.Text{ZH: "打开过的个人主页中的简介、工作经历、教育经历与技能", EN: "About, experience, education and skills from the profiles you open"},
+	Platform: "linkedin",
+	Source:   sdk.Text{ZH: "LinkedIn", EN: "LinkedIn"},
+	Examples: []string{
+		"https://www.linkedin.com/in/example/",
+		"https://www.linkedin.com/flagship-web/in/example/",
+		"https://www.linkedin.com/flagship-web/rsc-action/actions/component",
+	},
+	Sites:      []string{"linkedin.com"},
+	PlainPaths: []string{"/pulse/"},
+	Pages:      []sdk.Page{{Host: "linkedin.com", Path: regexp.MustCompile(`^/in/[^/]+/?$`), TitleSuffix: regexp.MustCompile(`\s*\|\s*(LinkedIn|领英)$`)}},
+}
+
+func (*LinkedInPlugin) Info() sdk.Info { return linkedinInfo }
+
 func (p *LinkedInPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 func (*LinkedInPlugin) Matches(host, path string) bool {
 	u := &url.URL{Scheme: "https", Host: host, Path: path}
@@ -87,22 +99,13 @@ func linkedinDocument(r *http.Request) bool {
 
 func (*LinkedInPlugin) OnRequest(r *http.Request, _ *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 	if linkedinDocument(r) && linkedinprofile.CanonicalURL(r.URL) != "" || linkedinScreen(r.URL) != "" || linkedinSection(r.URL) {
-		if r.Header == nil {
-			r.Header = make(http.Header)
-		}
-		r.Header.Set("Accept-Encoding", "gzip")
+		sdk.AcceptGzip(r)
 	}
 	return nil, nil
 }
 
-// logf 把诊断信息写进外壳的日志; 没有 bridge.Log 时用标准库 log。
-func (p *LinkedInPlugin) logf(format string, args ...interface{}) {
-	msg := fmt.Sprintf("[linkedin] "+format, args...)
-	if p.bridge != nil && p.bridge.Log != nil {
-		p.bridge.Log(msg)
-		return
-	}
-	log.Print(msg)
+func (p *LinkedInPlugin) logf(format string, args ...any) {
+	p.bridge.Log(fmt.Sprintf("[linkedin] "+format, args...))
 }
 
 // OnResponse 把收到的主页和停在哪一步都记进日志。打开主页后日志里连「主页响应」都没有, 说明 LinkedIn
@@ -183,39 +186,12 @@ func (p *LinkedInPlugin) onSection(resp *http.Response) *http.Response {
 
 // readBody 读出解压后的正文, 响应原样留给浏览器。状态不对、太大或者解不开时 ok 为 false。
 func (p *LinkedInPlugin) readBody(resp *http.Response) (body []byte, ok bool) {
-	if resp.StatusCode != http.StatusOK || resp.Body == nil || resp.ContentLength > linkedinMaxDocument ||
-		p.bridge == nil || p.bridge.SaveContent == nil || p.bridge.Send == nil {
+	if resp.StatusCode != http.StatusOK {
 		return nil, false
 	}
-	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
-	if encoding != "" && encoding != "identity" && encoding != "gzip" {
-		p.logf("不认识的压缩方式 %q, 跳过", encoding)
-		return nil, false
-	}
-	original := resp.Body
-	raw, err := io.ReadAll(io.LimitReader(original, linkedinMaxDocument+1))
-	if err != nil || len(raw) > linkedinMaxDocument {
-		p.logf("没有读完或超过 %d 字节, 跳过: read=%d err=%v", linkedinMaxDocument, len(raw), err)
-		resp.Body = struct {
-			io.Reader
-			io.Closer
-		}{io.MultiReader(bytes.NewReader(raw), original), original}
-		return nil, false
-	}
-	original.Close()
-	resp.Body = restoreBody(raw)
-	if encoding != "gzip" || len(raw) == 0 {
-		return raw, true
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	body, err := sdk.ReadBody(resp, linkedinMaxDocument)
 	if err != nil {
-		p.logf("解压失败: %v", err)
-		return nil, false
-	}
-	defer gz.Close()
-	body, err = io.ReadAll(io.LimitReader(gz, linkedinMaxDocument+1))
-	if err != nil || len(body) > linkedinMaxDocument {
-		p.logf("解压后没有读完或超过 %d 字节, 跳过: read=%d err=%v", linkedinMaxDocument, len(body), err)
+		p.logf("没有读出正文, 跳过: %v", err)
 		return nil, false
 	}
 	return body, true
@@ -244,7 +220,7 @@ func (p *LinkedInPlugin) open(profile *linkedinprofile.Profile) {
 
 // listed 判断主页还在不在列表里; 用户清空列表后就不在了。
 func (p *LinkedInPlugin) listed(item *linkedinItem) bool {
-	return p.bridge.MediaIsMarked != nil && p.bridge.MediaIsMarked(sdk.Md5(item.profile.Canonical))
+	return p.bridge.MediaIsMarked(sdk.Md5(item.profile.Canonical))
 }
 
 // publish 列出主页; 已经列出的换上新内容。
@@ -256,11 +232,7 @@ func (p *LinkedInPlugin) publish(item *linkedinItem) {
 		return // 很久以前列出过, 已经不记得是哪一条
 	}
 	if !listed {
-		id, err := gonanoid.New()
-		if err != nil {
-			id = sign
-		}
-		item.id = id
+		item.id = sdk.NewID()
 	}
 	page := []byte(`<!doctype html><html><head><meta charset="utf-8"><title>` + html.EscapeString(profile.Name) +
 		`</title><style>body{max-width:42em;margin:2em auto;padding:0 1em;font-family:sans-serif;line-height:1.6}h3{margin:1.2em 0 0}p{margin:.2em 0}</style></head><body>` +
@@ -277,17 +249,13 @@ func (p *LinkedInPlugin) publish(item *linkedinItem) {
 	}
 	p.bridge.SaveContent(item.id, page)
 	if listed {
-		if p.bridge.UpdateMedia != nil {
-			p.bridge.UpdateMedia(entry)
-		}
+		p.bridge.UpdateMedia(entry)
 		return
 	}
 	p.logf("列出 %s, 职业标题=%v 所在地=%v 头像=%v, 栏目: %s", profile.Canonical,
 		profile.Headline != "", profile.Location != "", profile.Image != "", strings.Join(profile.Titles(), "、"))
-	p.bridge.Send("newResources", entry)
-	if p.bridge.MarkMedia != nil {
-		p.bridge.MarkMedia(sign)
-	}
+	p.bridge.Report(entry)
+	p.bridge.MarkMedia(sign)
 }
 
 // linkedinShape 数出网页里几种标记各有多少, 看得出资料是写在网页里、嵌在数据里还是之后才加载;

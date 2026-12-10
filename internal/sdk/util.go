@@ -1,17 +1,100 @@
 package sdk
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	gonanoid "github.com/matoous/go-nanoid/v2"
 	"golang.org/x/net/publicsuffix"
 )
+
+// NewID 生成条目的 Id。
+func NewID() string { return gonanoid.Must() }
+
+// OnSite 判断 host (可以带端口) 是不是 sites 之一或它们的子域。比 strings.Contains 可靠:
+// example.com.evil.net 不算 example.com。
+func OnSite(host string, sites ...string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(host)
+	for _, s := range sites {
+		if host == s || strings.HasSuffix(host, "."+s) {
+			return true
+		}
+	}
+	return false
+}
+
+// AcceptGzip 让网站只用 gzip 压缩响应。要读正文的请求在 OnRequest 里调用它: 独立程序的代理会自动解压,
+// 插件模式下收到的可能是原来的压缩内容, 浏览器还接受 br 与 zstd, ReadBody 解不开。
+func AcceptGzip(r *http.Request) {
+	if r.Header == nil {
+		r.Header = http.Header{}
+	}
+	r.Header.Set("Accept-Encoding", "gzip")
+}
+
+// ReadBody 读出响应解压后的正文, 最多 limit 字节。无论成功与否, 浏览器收到的内容都与原来一字节不差。
+func ReadBody(resp *http.Response, limit int64) ([]byte, error) {
+	if resp.Body == nil {
+		return nil, nil
+	}
+	if resp.ContentLength > limit {
+		return nil, fmt.Errorf("正文有 %d 字节, 超过 %d", resp.ContentLength, limit)
+	}
+	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	if encoding != "" && encoding != "identity" && encoding != "gzip" {
+		return nil, fmt.Errorf("不认识的压缩方式 %q", encoding)
+	}
+	original := resp.Body
+	raw, err := io.ReadAll(io.LimitReader(original, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(raw), original), original}
+		if err == nil {
+			err = fmt.Errorf("正文超过 %d 字节", limit)
+		}
+		return nil, err
+	}
+	_ = original.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	if encoding != "gzip" || len(raw) == 0 {
+		return raw, nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("解压: %w", err)
+	}
+	body, err := io.ReadAll(io.LimitReader(zr, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("解压: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("解压后超过 %d 字节", limit)
+	}
+	return body, nil
+}
+
+// HeadersJSON 把浏览器的请求头写成 OtherData[OtherKeyHeaders] 的格式。
+func HeadersJSON(h http.Header) string {
+	b, _ := json.Marshal(h) // 字符串的 map, 不会出错
+	return string(b)
+}
 
 // Md5 返回 data 的 MD5 十六进制串, 用作条目与去重标记的键。
 func Md5(data string) string {

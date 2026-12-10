@@ -22,7 +22,6 @@ func TestLinkedInUnparsedProfileIsDiagnosed(t *testing.T) {
 	var sent []sdk.MediaInfo
 	var logged []string
 	b := newTestBridge(&sent)
-	b.SaveContent = func(string, []byte) {}
 	b.Log = func(s string) { logged = append(logged, s) }
 	p := &LinkedInPlugin{}
 	p.SetBridge(b)
@@ -69,7 +68,6 @@ func TestLinkedInSectionsFillInTheListedProfile(t *testing.T) {
 			b.MarkMedia = func(k string) { marks[k] = true }
 			b.SaveContent = func(id string, data []byte) { contents[id] = string(data) }
 			b.UpdateMedia = func(m sdk.MediaInfo) { updated = append(updated, m) }
-			b.Log = func(string) {}
 			p := &LinkedInPlugin{}
 			p.SetBridge(b)
 

@@ -20,9 +20,8 @@ import (
 
 // Config 是插件进程的启动参数, 取自宿主设置的环境变量。
 type Config struct {
-	Token   string    // PROXY_PLUGIN_TOKEN
-	Version string    // 本插件包的版本, 经 Bridge.GetVersion 交给适配器
-	Stdout  io.Writer // 握手行写到这里
+	Token  string    // PROXY_PLUGIN_TOKEN
+	Stdout io.Writer // 握手行写到这里
 	// ToolDirs 是插件包附带的 yt-dlp、ffmpeg、deno 所在的目录, 按顺序查找。
 	ToolDirs []string
 	// ConnectTimeout 是等宿主连上两条连接的时限, 0 取 30 秒。
@@ -53,7 +52,7 @@ func Serve(cfg Config, adapters []sdk.Plugin) error {
 
 	h := newHost()
 	for _, a := range adapters {
-		a.SetBridge(h.bridge(a.Name(), cfg.Version))
+		a.SetBridge(h.bridge(a.Info()))
 	}
 	svc := newPluginService(h, adapters)
 

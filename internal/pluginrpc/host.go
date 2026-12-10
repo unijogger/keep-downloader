@@ -81,33 +81,21 @@ func (h *host) configInt(key string) int {
 	return 0
 }
 
-// bridge 为一个适配器生成 Bridge。经 Send 报出的条目在 OtherData 里记下适配器名,
-// 宿主调用 Plugin.Fetch 时据此交回同一个适配器。
-func (h *host) bridge(adapter, version string) *sdk.Bridge {
+// bridge 为一个适配器生成 Bridge, 各函数转成对宿主的调用。
+func (h *host) bridge(info sdk.Info) *sdk.Bridge {
+	send := func(event string, data any) { _ = h.call("Send", hostSendArgs{Type: event, Data: data}, nil) }
 	return &sdk.Bridge{
-		GetVersion: func() string { return version },
-		GetResType: func(key string) (bool, bool) {
-			var r hostResTypeReply
-			if h.call("GetResType", hostKeyArgs{Key: key}, &r) != nil {
-				return false, false
-			}
-			return r.Value, r.OK
-		},
-		TypeSuffix: func(mime string) (string, string) {
-			var r hostTypeSuffixReply
-			_ = h.call("TypeSuffix", hostMimeArgs{Mime: mime}, &r)
-			return r.Classify, r.Suffix
-		},
+		Report:       func(m sdk.MediaInfo) { send("newResources", sdk.Complete(m, info)) },
+		ReportViewed: func(m sdk.MediaInfo) { send("galleryViewed", sdk.Complete(m, info)) },
+		MarkPlayed:   func(mediaURL string) { send("videoPlayed", map[string]string{"Url": mediaURL}) },
+		UpdateMedia:  func(sdk.MediaInfo) {}, // 协议里没有这一项
+
 		MediaIsMarked: func(key string) bool {
 			var r hostMarkedReply
 			_ = h.call("MediaIsMarked", hostKeyArgs{Key: key}, &r)
 			return r.Marked
 		},
 		MarkMedia: func(key string) { _ = h.call("MarkMedia", hostKeyArgs{Key: key}, nil) },
-		GetConfig: h.config,
-		Send: func(t string, data interface{}) {
-			_ = h.call("Send", hostSendArgs{Type: t, Data: sdk.StampAdapter(data, adapter)}, nil)
-		},
 		SaveContent: func(id string, data []byte) {
 			_ = h.call("SaveContent", hostSaveContentArgs{ID: id, Data: data}, nil)
 		},
@@ -121,9 +109,21 @@ func (h *host) bridge(adapter, version string) *sdk.Bridge {
 		EnrichBySession: func(externalID string, e sdk.CommentEnrichment) {
 			_ = h.call("EnrichBySession", hostEnrichArgs{ExternalID: externalID, Enrichment: e}, nil)
 		},
-		SaveYouTubeCookies:  func(c string) { fetch.SaveCookies("youtube", c) },
-		SaveBilibiliCookies: func(c string) { fetch.SaveCookies("bilibili", c) },
-		Log:                 func(msg string) { log.Print(msg) },
+		SaveCookies: func(domain, header string) { fetch.SaveCookies(info.Name, domain, header) },
+
+		GetResType: func(key string) (bool, bool) {
+			var r hostResTypeReply
+			if h.call("GetResType", hostKeyArgs{Key: key}, &r) != nil {
+				return false, false
+			}
+			return r.Value, r.OK
+		},
+		TypeSuffix: func(mime string) (string, string) {
+			var r hostTypeSuffixReply
+			_ = h.call("TypeSuffix", hostMimeArgs{Mime: mime}, &r)
+			return r.Classify, r.Suffix
+		},
+		Log: func(msg string) { log.Print(msg) },
 	}
 }
 

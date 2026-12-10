@@ -24,7 +24,7 @@ type Plugin struct {
 func newPluginService(h *host, adapters []sdk.Plugin) *Plugin {
 	s := &Plugin{host: h, adapters: adapters, byName: map[string]sdk.Plugin{}}
 	for _, a := range adapters {
-		s.byName[a.Name()] = a
+		s.byName[a.Info().Name] = a
 	}
 	return s
 }
@@ -33,11 +33,8 @@ func (s *Plugin) Describe(args *DescribeArgs, reply *DescribeReply) error {
 	reply.Protocol = ProtocolVersion
 	reply.Plugins = []AdapterInfo{}
 	for _, a := range s.adapters {
-		info := AdapterInfo{Name: a.Name(), Title: a.Name(), Category: "specific"}
-		if t, ok := a.(sdk.Titled); ok {
-			info.Title = t.Title()
-		}
-		if a.Category() == sdk.CategoryGeneric {
+		info := AdapterInfo{Name: a.Info().Name, Title: a.Info().Title.ZH, Category: "specific"}
+		if a.Info().Generic {
 			info.Category = "generic"
 		}
 		_, info.Fetch = a.(sdk.Fetcher)
@@ -50,7 +47,7 @@ func (s *Plugin) Match(args *MatchArgs, reply *MatchReply) error {
 	reply.Names = []string{}
 	for _, a := range s.adapters {
 		if a.Matches(args.Host, args.Path) {
-			reply.Names = append(reply.Names, a.Name())
+			reply.Names = append(reply.Names, a.Info().Name)
 		}
 	}
 	return nil

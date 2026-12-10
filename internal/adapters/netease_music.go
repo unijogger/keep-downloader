@@ -1,4 +1,4 @@
-// netease_music.go —— 网易云音乐适配器 (Category: Specific): 元数据增强.
+// netease_music.go —— 网易云音乐适配器: 元数据增强.
 //
 // 分工：
 //   - 音频本身是播放时经过代理的 CDN 流, 本适配器不处理它。
@@ -17,7 +17,6 @@ package adapters
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,7 +26,6 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 )
 
 type NeteaseMusicPlugin struct {
@@ -45,8 +43,18 @@ type NeteaseMusicPlugin struct {
 
 func init() { Register(&NeteaseMusicPlugin{pending: map[string]*neteaseSong{}}) }
 
-func (p *NeteaseMusicPlugin) Name() string                 { return "netease_music" }
-func (p *NeteaseMusicPlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+var neteaseMusicInfo = sdk.Info{
+	Name:       "netease_music",
+	Title:      sdk.Text{ZH: "网易云音乐", EN: "NetEase Cloud Music"},
+	Desc:       sdk.Text{ZH: "播放过的歌曲与 MV", EN: "Songs you play and music videos"},
+	Platform:   "netease_music",
+	Examples:   []string{"https://music.163.com/weapi/song/enhance/player/url"},
+	Sites:      []string{"music.163.com"},
+	MediaSites: []string{"music.163.com", "music.126.net", "vod.126.net"},
+}
+
+func (*NeteaseMusicPlugin) Info() sdk.Info { return neteaseMusicInfo }
+
 func (p *NeteaseMusicPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 func (p *NeteaseMusicPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -54,7 +62,7 @@ func (p *NeteaseMusicPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (
 }
 
 func (p *NeteaseMusicPlugin) Matches(host, path string) bool {
-	if !strings.Contains(host, "music.163.com") {
+	if !sdk.OnSite(host, "music.163.com") {
 		return false
 	}
 	return strings.Contains(path, "/song/detail") ||
@@ -68,8 +76,7 @@ func (p *NeteaseMusicPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyC
 	if resp == nil || resp.Request == nil || resp.StatusCode != 200 || resp.Body == nil {
 		return nil
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body = restoreBody(body) // 务必 restore 给浏览器
+	body, err := sdk.ReadBody(resp, maxBody)
 	if err != nil {
 		return nil
 	}
@@ -284,7 +291,7 @@ func (p *NeteaseMusicPlugin) handleMVURL(body []byte) {
 		return
 	}
 	res := sdk.MediaInfo{
-		Id:             newID(sign),
+		Id:             sdk.NewID(),
 		Url:            mv.URL,
 		UrlSign:        sign,
 		Size:           mv.SizeBytes,
@@ -302,7 +309,7 @@ func (p *NeteaseMusicPlugin) handleMVURL(body []byte) {
 		Played:         true,
 		OtherData:      map[string]string{"media_kind": "mv"},
 	}
-	p.bridge.Send("newResources", res)
+	p.bridge.Report(res)
 }
 
 func (p *NeteaseMusicPlugin) handleLyric(id string, body []byte) {
@@ -363,10 +370,7 @@ func (p *NeteaseMusicPlugin) maybeEmit(s *neteaseSong) {
 	if p.bridge.MediaIsMarked(songSign) {
 		return
 	}
-	id, err := gonanoid.New()
-	if err != nil {
-		id = urlSign
-	}
+	id := sdk.NewID()
 	other := map[string]string{}
 	if s.Album != "" {
 		other["album"] = s.Album
@@ -398,5 +402,5 @@ func (p *NeteaseMusicPlugin) maybeEmit(s *neteaseSong) {
 		OtherData: other,
 	}
 	p.bridge.MarkMedia(songSign) // urlSign 已在函数开头登记
-	p.bridge.Send("newResources", res)
+	p.bridge.Report(res)
 }

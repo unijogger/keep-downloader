@@ -1,4 +1,4 @@
-// wx_article.go —— 微信公众号文章 plugin (Category: Specific).
+// wx_article.go —— 微信公众号文章适配器。
 //
 // 职责:
 //   - OnResponse: 拦 mp.weixin.qq.com 三类响应
@@ -16,7 +16,6 @@ package adapters
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -40,8 +39,19 @@ func init() {
 	Register(&WxArticlePlugin{})
 }
 
-func (p *WxArticlePlugin) Name() string                 { return "wx_article" }
-func (p *WxArticlePlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+var wxArticleInfo = sdk.Info{
+	Name:     "wx_article",
+	Title:    sdk.Text{ZH: "微信公众号", EN: "WeChat Official Accounts"},
+	Desc:     sdk.Text{ZH: "文章正文与图片", EN: "Article text and images"},
+	Platform: "wechat",
+	Source:   sdk.Text{ZH: "微信", EN: "WeChat"},
+	Examples: []string{"https://mp.weixin.qq.com/s/abc"},
+	Sites:    []string{"mp.weixin.qq.com"},
+	Pages:    []sdk.Page{{Host: "mp.weixin.qq.com", Path: regexp.MustCompile(`^/s(/[^/]+)?$`)}},
+}
+
+func (*WxArticlePlugin) Info() sdk.Info { return wxArticleInfo }
+
 func (p *WxArticlePlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 // Matches 接公众号文章 host + 注入回报路径 /keep-downloader/wechat (按 type=3|4 路由).
@@ -50,14 +60,14 @@ func (p *WxArticlePlugin) Matches(host, path string) bool {
 	if host == "mp.weixin.qq.com" {
 		return true
 	}
-	if strings.Contains(host, "qq.com") && strings.Contains(path, "/keep-downloader/wechat") {
+	if sdk.OnSite(host, "qq.com") && strings.Contains(path, "/keep-downloader/wechat") {
 		return true
 	}
 	return false
 }
 
 func (p *WxArticlePlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-	if strings.Contains(r.Host, "qq.com") && strings.Contains(r.URL.Path, "/keep-downloader/wechat") {
+	if sdk.OnSite(r.Host, "qq.com") && strings.Contains(r.URL.Path, "/keep-downloader/wechat") {
 		switch r.URL.Query().Get("type") {
 		case "3":
 			return p.handleWechatStatsReport(r, ctx)
@@ -68,8 +78,8 @@ func (p *WxArticlePlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*ht
 	}
 
 	// Force Gzip for mp.weixin.qq.com to avoid Brotli which we don't handle.
-	if strings.Contains(r.Host, "mp.weixin.qq.com") {
-		r.Header.Set("Accept-Encoding", "gzip")
+	if sdk.OnSite(r.Host, "mp.weixin.qq.com") {
+		sdk.AcceptGzip(r)
 	}
 
 	return nil, nil
@@ -84,23 +94,10 @@ func (p *WxArticlePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx)
 	Path := resp.Request.URL.Path
 
 	if host == "mp.weixin.qq.com" && strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
-		raw, err := io.ReadAll(resp.Body)
-		// 先原样放回: 下面认不出文章时不接管, 后面的通用网页和浏览器拿到的仍是原来的内容。
-		resp.Body = restoreBody(raw)
+		// 下面认不出文章时不接管, 后面的通用网页和浏览器拿到的仍是原来的内容。
+		body, err := sdk.ReadBody(resp, maxBody)
 		if err != nil {
 			return nil
-		}
-		body := raw
-		if strings.Contains(resp.Header.Get("Content-Encoding"), "gzip") {
-			gzReader, err := gzip.NewReader(bytes.NewReader(raw))
-			if err != nil {
-				return nil
-			}
-			body, err = io.ReadAll(gzReader)
-			if err != nil {
-				return nil
-			}
-			gzReader.Close()
 		}
 
 		// Validation: Ensure it looks like a real article (Positive Validation)
@@ -172,10 +169,6 @@ func (p *WxArticlePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx)
 		id := p.getWechatId(referer)
 
 		// 3. Get Cached Content
-		if p.bridge.GetContent == nil || p.bridge.SaveContent == nil {
-			return resp
-		}
-
 		contentBytes, ok := p.bridge.GetContent(id)
 		if !ok || len(contentBytes) == 0 {
 			// Try fallback if primary ID fails? (No, getWechatId is robust)
@@ -256,7 +249,7 @@ func (p *WxArticlePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx)
 		resp.Body = io.NopCloser(bytes.NewBuffer(body))
 
 		referer := resp.Request.Header.Get("Referer")
-		if referer == "" || p.bridge.EnrichBySession == nil {
+		if referer == "" {
 			return resp
 		}
 		id := p.getWechatId(referer)
@@ -378,14 +371,10 @@ func (p *WxArticlePlugin) handleWechatArticle(req *http.Request, body []byte, ra
 		res.OtherData["location"] = province // 发布地点
 	}
 
-	if p.bridge.SaveContent != nil {
-		p.bridge.SaveContent(res.Id, body)
-	}
+	p.bridge.SaveContent(res.Id, body)
 
 	p.bridge.MarkMedia(urlSign)
-	go func(res sdk.MediaInfo) {
-		p.bridge.Send("newResources", res)
-	}(res)
+	safeGo(func() { p.bridge.Report(res) })
 
 	// Inject Client-Side Fetcher Script
 	// This script runs in the browser immediately, ensuring a "Natural" request with full cookies/TLS.
@@ -505,9 +494,7 @@ func (p *WxArticlePlugin) handleWechatArticle(req *http.Request, body []byte, ra
 	if !strings.Contains(currentBodyStr, "Natural Stats Fetch") {
 		newBodyStr := strings.Replace(currentBodyStr, "</body>", fetcherScript, 1)
 
-		if p.bridge.SaveContent != nil {
-			p.bridge.SaveContent(res.Id, []byte(newBodyStr))
-		}
+		p.bridge.SaveContent(res.Id, []byte(newBodyStr))
 		return []byte(newBodyStr)
 	}
 
@@ -574,38 +561,35 @@ func (p *WxArticlePlugin) handleWechatStatsReport(r *http.Request, ctx *goproxy.
 	//       like_num     → FavCount   (在看 ≈ 视频 favCount 收藏, 都是 "标记偏好" 累计数)
 	//       share_num    → ShareCount (分享 = 视频 forwardCount 转发)
 	//     comment_count 不在 getappmsgext 里, 留给 handleWechatArticleCommentReport.
-	if p.bridge.EnrichBySession != nil {
-		enrichment := sdk.CommentEnrichment{}
-		pick := func(key string) *int {
-			if v, ok := stats[key].(float64); ok {
-				iv := int(v)
-				return &iv
-			}
-			return nil
+	enrichment := sdk.CommentEnrichment{}
+	pick := func(key string) *int {
+		if v, ok := stats[key].(float64); ok {
+			iv := int(v)
+			return &iv
 		}
-		enrichment.ReadCount = pick("read_num")
-		enrichment.LikeCount = pick("old_like_num")
-		enrichment.FavCount = pick("like_num")
-		enrichment.ShareCount = pick("share_num")
-		if enrichment.ReadCount != nil || enrichment.LikeCount != nil || enrichment.FavCount != nil || enrichment.ShareCount != nil {
-			p.bridge.EnrichBySession(id, enrichment)
-		}
+		return nil
+	}
+	enrichment.ReadCount = pick("read_num")
+	enrichment.LikeCount = pick("old_like_num")
+	enrichment.FavCount = pick("like_num")
+	enrichment.ShareCount = pick("share_num")
+	if enrichment.ReadCount != nil || enrichment.LikeCount != nil || enrichment.FavCount != nil || enrichment.ShareCount != nil {
+		p.bridge.EnrichBySession(id, enrichment)
 	}
 
-	if p.bridge.GetContent != nil && p.bridge.SaveContent != nil {
-		contentBytes, ok := p.bridge.GetContent(id)
-		if ok && len(contentBytes) > 0 {
-			contentStr := string(contentBytes)
+	contentBytes, ok := p.bridge.GetContent(id)
+	if ok && len(contentBytes) > 0 {
+		contentStr := string(contentBytes)
 
-			// Prepare Injection
-			statsJson, _ := json.Marshal(stats)
+		// Prepare Injection
+		statsJson, _ := json.Marshal(stats)
 
-			// We only inject if not already injected (though update is fine)
-			// Use a specialized marker for the final injection
-			injectionMarker := "<!-- WECHAT_STATS_INJECTED -->"
-			if !strings.Contains(contentStr, injectionMarker) {
+		// We only inject if not already injected (though update is fine)
+		// Use a specialized marker for the final injection
+		injectionMarker := "<!-- WECHAT_STATS_INJECTED -->"
+		if !strings.Contains(contentStr, injectionMarker) {
 
-				statsScript := fmt.Sprintf(`
+			statsScript := fmt.Sprintf(`
 <script>
 (function() {
 	var stats = %s;
@@ -633,10 +617,9 @@ func (p *WxArticlePlugin) handleWechatStatsReport(r *http.Request, ctx *goproxy.
 %s
 </body>`, string(statsJson), injectionMarker)
 
-				newContent := strings.Replace(contentStr, "</body>", statsScript, 1)
+			newContent := strings.Replace(contentStr, "</body>", statsScript, 1)
 
-				p.bridge.SaveContent(id, []byte(newContent))
-			}
+			p.bridge.SaveContent(id, []byte(newContent))
 		}
 	}
 
@@ -664,7 +647,7 @@ func (p *WxArticlePlugin) handleWechatArticleCommentReport(r *http.Request, ctx 
 
 	rawUrl, _ := report["url"].(string)
 	commentsRaw, ok := report["comments"]
-	if rawUrl == "" || !ok || p.bridge.EnrichBySession == nil {
+	if rawUrl == "" || !ok {
 		return r, buildEmptyResponse(r)
 	}
 

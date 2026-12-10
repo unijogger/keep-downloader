@@ -1,4 +1,4 @@
-// zhihu.go —— 知乎适配器 (Category: Specific)。
+// zhihu.go —— 知乎适配器。
 //
 // 知乎把回答/文章正文 SSR 进主文档的 <script id="js-initialData"> JSON 里
 // (entities.answers[<id>] / entities.articles[<id>])。本插件拦主文档 text/html 响应,
@@ -30,10 +30,7 @@
 package adapters
 
 import (
-	"bytes"
-	"compress/gzip"
 	"encoding/json"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -42,7 +39,6 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 )
 
 type ZhihuPlugin struct {
@@ -51,8 +47,21 @@ type ZhihuPlugin struct {
 
 func init() { Register(&ZhihuPlugin{}) }
 
-func (p *ZhihuPlugin) Name() string                 { return "zhihu" }
-func (p *ZhihuPlugin) Category() sdk.Category       { return sdk.CategorySpecific }
+var zhihuInfo = sdk.Info{
+	Name:     "zhihu",
+	Title:    sdk.Text{ZH: "知乎", EN: "Zhihu"},
+	Desc:     sdk.Text{ZH: "打开过的回答与专栏文章", EN: "Answers and column articles you open"},
+	Platform: "zhihu",
+	Examples: []string{
+		"https://www.zhihu.com/question/1/answer/2",
+		"https://zhuanlan.zhihu.com/p/123",
+	},
+	Sites: []string{"zhihu.com"},
+	Pages: []sdk.Page{{Host: "zhihu.com", Path: regexp.MustCompile(`^/((question/\d+/)?answer|p)/\d+/?$`), TitleSuffix: regexp.MustCompile(`\s*-\s*知乎$`)}},
+}
+
+func (*ZhihuPlugin) Info() sdk.Info { return zhihuInfo }
+
 func (p *ZhihuPlugin) SetBridge(bridge *sdk.Bridge) { p.bridge = bridge }
 
 var (
@@ -66,7 +75,7 @@ var (
 // zhihuMatch 只认回答/文章主文档 URL —— 图片/API/静态资源请求不进本插件
 // (Matches 同时决定 OnRequest 是否强制 gzip 与 OnResponse 是否处理)。
 func (p *ZhihuPlugin) Matches(host, path string) bool {
-	if !strings.Contains(host, "zhihu.com") {
+	if !sdk.OnSite(host, "zhihu.com") {
 		return false
 	}
 	return zhihuAnswerRe.MatchString(path) || zhihuArticleRe.MatchString(path)
@@ -75,7 +84,7 @@ func (p *ZhihuPlugin) Matches(host, path string) bool {
 func (p *ZhihuPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 	// 强制 gzip 避免 Brotli(知乎主文档默认 br, 我们只解 gzip)。仅对回答/文章文档。
 	if p.Matches(r.Host, r.URL.Path) {
-		r.Header.Set("Accept-Encoding", "gzip")
+		sdk.AcceptGzip(r)
 	}
 	return nil, nil
 }
@@ -92,25 +101,11 @@ func (p *ZhihuPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *ht
 		return nil
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	body, err := sdk.ReadBody(resp, maxBody)
 	if err != nil {
 		return nil
 	}
-	// **原样 restore**: 保留原始(可能 gzip)字节 + Content-Encoding 头, 浏览器自解, 我们不改。
-	resp.Body = io.NopCloser(bytes.NewReader(raw))
-
-	// 解压一份副本供解析(gzip; 非 gzip 直接用 raw)。
-	decoded := raw
-	if strings.Contains(resp.Header.Get("Content-Encoding"), "gzip") {
-		if gz, gerr := gzip.NewReader(bytes.NewReader(raw)); gerr == nil {
-			if d, derr := io.ReadAll(gz); derr == nil {
-				decoded = d
-			}
-			gz.Close()
-		}
-	}
-
-	c := parseZhihuInitData(decoded, kind, targetID)
+	c := parseZhihuInitData(body, kind, targetID)
 	if c == nil || c.HTML == "" {
 		return nil // 没读出内容 (可能是改版了), 不接管, 留给后面的通用网页
 	}
@@ -293,10 +288,7 @@ func (p *ZhihuPlugin) emit(c *zhihuContent) {
 		other["author_bio"] = c.Headline
 	}
 
-	id, err := gonanoid.New()
-	if err != nil {
-		id = sign
-	}
+	id := sdk.NewID()
 
 	res := sdk.MediaInfo{
 		Id:             id,
@@ -325,8 +317,6 @@ func (p *ZhihuPlugin) emit(c *zhihuContent) {
 		Played:    true,
 		OtherData: other,
 	}
-	if p.bridge.SaveContent != nil {
-		p.bridge.SaveContent(res.Id, []byte(buildZhihuHTML(c)))
-	}
-	p.bridge.Send("newResources", res)
+	p.bridge.SaveContent(res.Id, []byte(buildZhihuHTML(c)))
+	p.bridge.Report(res)
 }

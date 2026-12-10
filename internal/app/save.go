@@ -71,8 +71,10 @@ func (a *App) saveMedia(ctx context.Context, m sdk.MediaInfo, dir, base string, 
 		suffix = ".mp4"
 	}
 	// 适配器自己会下载的 (要解密、要合并分轨), 交回给它。
-	if f, ok := a.adapterByName(m.OtherData[sdk.OtherKeyAdapter]).(sdk.Fetcher); ok {
-		p, handled, err := f.Fetch(ctx, m, dir, base+suffix, progress)
+	adapter := a.adapterByName(m.OtherData[sdk.OtherKeyAdapter])
+	if f, ok := adapter.(sdk.Fetcher); ok {
+		p, handled, err := "", true, errors.New(lang.T("插件出错了, 详情见日志", "The plugin failed. See the log for details."))
+		protect(adapter, "Fetch", func() { p, handled, err = f.Fetch(ctx, m, dir, base+suffix, progress) })
 		if handled {
 			if err != nil {
 				return "", err

@@ -10,6 +10,7 @@ package fetch
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -283,87 +285,75 @@ func outputPath(stdout, outDir, baseName string) (string, error) {
 	return "", fmt.Errorf(lang.T("yt-dlp 已结束, 但没有找到输出文件 (输出: %q)", "yt-dlp finished, but no output file was found (output: %q)"), strings.TrimSpace(stdout))
 }
 
-// DownloadYouTube 用 yt-dlp 把 videoURL 下载为 outDir/baseName.mp4, 并尽量带上平台字幕
-// (落在同一目录, 名为 baseName.<语言>.srt 或 .vtt)。走上游代理与登录 cookie。
-func DownloadYouTube(ctx context.Context, videoURL, outDir, baseName string, progress func(string)) (string, error) {
-	if strings.TrimSpace(videoURL) == "" {
+// Page 是交给 yt-dlp 下载的一个视频页。
+type Page struct {
+	Adapter string // 适配器的名称, 用它的 Cookie (SaveCookies), 也写进日志
+	URL     string // 视频页的地址
+	Dir     string // 存到哪个目录
+	Name    string // 文件名, 不带扩展名
+
+	Direct       bool     // 直连; 国内的网站用。否则有上游代理就经过它
+	Subtitles    string   // 要哪些语言的字幕, 写法同 yt-dlp 的 --sub-langs; 留空表示不要
+	SubtitleArgs []string // 只在下载字幕时加的参数
+	Args         []string // 其余要加的参数
+	// Hint 把 yt-dlp 的错误输出说成用户看得懂的原因; 返回空串或没有给时, 用输出里的最后一条错误。
+	Hint func(stderr string) string
+}
+
+// DownloadPage 用 yt-dlp 把视频页下载为 Dir/Name.mp4, 返回完整路径。要了字幕时尽量带上, 存为同一目录的
+// Name.<语言>.srt 或 .vtt; 字幕取不到不影响视频。
+func DownloadPage(ctx context.Context, p Page, progress func(string)) (string, error) {
+	// 只收网址: 别的内容会被 yt-dlp 当成参数。
+	if !strings.HasPrefix(p.URL, "https://") && !strings.HasPrefix(p.URL, "http://") {
 		return "", errors.New(lang.T("没有视频地址", "no video address"))
 	}
 	bin, err := ytDlp(ctx, progress)
 	if err != nil {
 		return "", err
 	}
-	args := ytDlpBaseArgs(outDir, baseName)
-	if up := upstreamProxy(); up != "" {
-		args = append(args, "--proxy", up)
+	args := ytDlpBaseArgs(p.Dir, p.Name)
+	proxy := upstreamProxy()
+	if p.Direct {
+		proxy = ""
+	}
+	if proxy != "" {
+		args = append(args, "--proxy", proxy)
 	}
 	if dir := ffmpegDir(); dir != "" {
 		args = append(args, "--ffmpeg-location", dir)
 	}
 	args = append(args, jsRuntimeArgs()...)
-	cargs, cleanup := cookiesArgs("youtube")
+	cookies, cleanup := cookiesArgs(p.Adapter)
 	defer cleanup()
-	args = append(args, cargs...)
-
-	// 字幕每个视频最多取两条: 原生语言轨与 zh-Hans。原生语言轨在前: 被限流的多是机器翻译出的
-	// zh-Hans, yt-dlp 停在它那里时, 已经存下的原生语言轨还在。字幕接口对共享出口 IP 的配额很低,
-	// 多取会让 IP 被限流很久; 翻译轨的跳过参数对自动字幕不起作用, 所以不能列太多语言。
-	subs := subtitleArgs(".*-orig,zh-Hans")
-	if subs != nil {
-		subs = append(subs, "--sleep-subtitles", "1", "--extractor-args", "youtube:skip=translated_subs")
+	args = append(append(args, cookies...), p.Args...)
+	var subs []string
+	if p.Subtitles != "" {
+		if subs = subtitleArgs(p.Subtitles); subs != nil {
+			subs = append(subs, p.SubtitleArgs...)
+		}
 	}
+
 	if progress != nil {
 		progress(lang.T("yt-dlp 下载中", "yt-dlp downloading"))
 	}
-	logf("yt-dlp(youtube): start url=%s proxy=%v cookies=%v", videoURL, upstreamProxy() != "", cargs != nil)
-	stdout, stderr, err := runYtDlp(ctx, bin, append(append(append([]string{}, args...), subs...), videoURL))
+	logf("yt-dlp(%s): start url=%s proxy=%v cookies=%v", p.Adapter, p.URL, proxy != "", cookies != nil)
+	stdout, stderr, err := runYtDlp(ctx, bin, slices.Concat(args, subs, []string{p.URL}))
 	// 字幕下载失败 (常见是限流) 不应连累视频本身: 不带字幕再试一次。
-	if err != nil && strings.Contains(stderr, "Unable to download video subtitles") {
-		logf("yt-dlp(youtube): subtitles failed (%s), retrying without", youtubeErrHint(stderr))
-		stdout, stderr, err = runYtDlp(ctx, bin, append(append([]string{}, args...), videoURL))
+	if err != nil && subs != nil && strings.Contains(stderr, "Unable to download video subtitles") {
+		logf("yt-dlp(%s): subtitles failed (%s), retrying without", p.Adapter, lastErrorLine(stderr))
+		stdout, stderr, err = runYtDlp(ctx, bin, slices.Concat(args, []string{p.URL}))
 	}
 	if err != nil {
 		if errors.Is(err, ErrCancelled) || errors.Is(err, errYtdlpTimeout) {
 			return "", err
 		}
-		return "", fmt.Errorf(lang.T("yt-dlp 下载失败: %s", "yt-dlp download failed: %s"), youtubeErrHint(stderr))
-	}
-	return outputPath(stdout, outDir, baseName)
-}
-
-// DownloadBilibili 用 yt-dlp 把 videoURL (视频页地址) 下载为 outDir/baseName.mp4, 并尽量带上
-// 字幕 (baseName.<语言>.srt)。国内直连, 不走上游代理; 有登录 cookie 才能下 480P 以上。
-func DownloadBilibili(ctx context.Context, videoURL, outDir, baseName string, progress func(string)) (string, error) {
-	if strings.TrimSpace(videoURL) == "" {
-		return "", errors.New(lang.T("没有视频地址", "no video address"))
-	}
-	bin, err := ytDlp(ctx, progress)
-	if err != nil {
-		return "", err
-	}
-	args := ytDlpBaseArgs(outDir, baseName)
-	if dir := ffmpegDir(); dir != "" {
-		args = append(args, "--ffmpeg-location", dir)
-	}
-	// 字幕接口要登录 cookie, 拿不到就没有字幕; 弹幕轨不匹配这些语言, 自然排除。
-	args = append(args, subtitleArgs("zh.*,ai-zh,en.*")...)
-	cargs, cleanup := cookiesArgs("bilibili")
-	defer cleanup()
-	args = append(args, cargs...)
-	args = append(args, videoURL)
-
-	if progress != nil {
-		progress(lang.T("yt-dlp 下载中", "yt-dlp downloading"))
-	}
-	logf("yt-dlp(bilibili): start url=%s cookies=%v", videoURL, cargs != nil)
-	stdout, stderr, err := runYtDlp(ctx, bin, args)
-	if err != nil {
-		if errors.Is(err, ErrCancelled) || errors.Is(err, errYtdlpTimeout) {
-			return "", err
+		hint := ""
+		if p.Hint != nil {
+			hint = p.Hint(stderr)
 		}
-		return "", fmt.Errorf(lang.T("yt-dlp 下载失败: %s", "yt-dlp download failed: %s"), bilibiliErrHint(stderr))
+		return "", fmt.Errorf(lang.T("yt-dlp 下载失败: %s", "yt-dlp download failed: %s"), cmp.Or(hint, lastErrorLine(stderr)))
 	}
-	return outputPath(stdout, outDir, baseName)
+	return outputPath(stdout, p.Dir, p.Name)
 }
 
 func lastNonEmptyLine(s string) string {
@@ -391,24 +381,4 @@ func lastErrorLine(stderr string) string {
 		s = "…" + string(r[len(r)-300:])
 	}
 	return s
-}
-
-func youtubeErrHint(stderr string) string {
-	if strings.Contains(stderr, "confirm you") || strings.Contains(stderr, "not a bot") {
-		return lang.T("YouTube 要求验证不是机器人: 请在浏览器里登录 YouTube 后再播放一次这个视频",
-			"YouTube wants to confirm you're not a bot: sign in to YouTube in the browser, then play this video again")
-	}
-	return lastErrorLine(stderr)
-}
-
-func bilibiliErrHint(stderr string) string {
-	switch {
-	case strings.Contains(stderr, "-352") || strings.Contains(stderr, "risk"):
-		return lang.T("哔哩哔哩风控拦截: 请在浏览器里登录哔哩哔哩后再播放一次这个视频",
-			"Bilibili blocked the request: sign in to Bilibili in the browser, then play this video again")
-	case strings.Contains(stderr, "VIP") || strings.Contains(stderr, "大会员"):
-		return lang.T("这个视频需要大会员: 请用开通了大会员的账号在浏览器里登录后再试",
-			"This video needs a Bilibili premium membership: sign in with a premium account in the browser, then try again")
-	}
-	return lastErrorLine(stderr)
 }

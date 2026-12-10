@@ -22,8 +22,6 @@ import (
 	"syscall"
 	"time"
 
-	gonanoid "github.com/matoous/go-nanoid/v2"
-
 	"github.com/unijogger/keep-downloader/internal/adapters"
 	"github.com/unijogger/keep-downloader/internal/fetch"
 	"github.com/unijogger/keep-downloader/internal/lang"
@@ -166,11 +164,12 @@ func New(opt Options) (*App, error) {
 		Logf:          log.Printf,
 	})
 	// 专门的适配器在前, 通用网页与其它资源在最后: 代理按这个先后调用, 专门的适配器接管了的就不再往下走。
-	web := newWebpagePlugin()
+	specific := adapters.All()
+	web := newWebpagePlugin(specific)
 	web.relax = func() bool { return a.cfg.get().RelaxWebpage }
-	resources := newResourcePlugin(a.claimedBySpecific, a.store, a.downloadClient)
-	for _, p := range append(adapters.All(), web, resources) {
-		p.SetBridge(a.bridge(p.Name()))
+	resources := newResourcePlugin(specific, a.store, a.downloadClient)
+	for _, p := range append(specific, web, resources) {
+		p.SetBridge(a.bridge(p.Info()))
 		a.adapters = append(a.adapters, p)
 	}
 	return a, nil
@@ -323,7 +322,7 @@ func (a *App) lang() string {
 
 func (a *App) adapterByName(name string) sdk.Plugin {
 	for _, p := range a.adapters {
-		if p.Name() == name {
+		if p.Info().Name == name {
 			return p
 		}
 	}
@@ -357,31 +356,26 @@ func (a *App) downloadClient() *http.Client {
 }
 
 // bridge 为一个适配器提供外壳能力。
-func (a *App) bridge(adapter string) *sdk.Bridge {
+func (a *App) bridge(info sdk.Info) *sdk.Bridge {
 	return &sdk.Bridge{
-		GetVersion:    func() string { return a.version },
-		GetResType:    func(string) (bool, bool) { return true, true },
-		TypeSuffix:    typeSuffix,
+		// 看没看过由报出条目的适配器判断 (MediaInfo.Played), 这里不再推测。
+		Report: func(m sdk.MediaInfo) { a.store.add(sdk.Complete(m, info), m.Played) },
+		// 用户刚浏览的图集移到列表最前面, 标为「刚浏览」。
+		ReportViewed: func(m sdk.MediaInfo) { a.store.view(sdk.Complete(m, info)) },
+		MarkPlayed:   a.store.markPlayed,
+		UpdateMedia:  func(m sdk.MediaInfo) { a.store.refresh(sdk.Complete(m, info)) },
+
 		MediaIsMarked: a.store.marked,
 		MarkMedia:     a.store.mark,
-		GetConfig:     func(string) interface{} { return nil },
-		Send:          func(t string, data interface{}) { a.onSend(adapter, t, data) },
 		SaveContent:   a.store.saveContent,
 		GetContent:    a.store.getContent,
-		UpdateMedia: func(m sdk.MediaInfo) {
-			if m, ok := sdk.StampAdapter(m, adapter).(sdk.MediaInfo); ok {
-				a.store.refresh(m)
-			}
-		},
 		// 独立程序只保存内容本身, 不保存评论与计数。
 		EnrichBySession: func(string, sdk.CommentEnrichment) {},
-		SaveYouTubeCookies: func(c string) {
-			fetch.SaveCookies("youtube", c)
-		},
-		SaveBilibiliCookies: func(c string) {
-			fetch.SaveCookies("bilibili", c)
-		},
-		Log: func(msg string) { log.Print(msg) },
+		SaveCookies:     func(domain, header string) { fetch.SaveCookies(info.Name, domain, header) },
+
+		GetResType: func(string) (bool, bool) { return true, true },
+		TypeSuffix: typeSuffix,
+		Log:        func(msg string) { log.Print(msg) },
 	}
 }
 
@@ -394,37 +388,6 @@ func typeSuffix(contentType string) (string, string) {
 		}
 	}
 	return "", ""
-}
-
-func (a *App) onSend(adapter, t string, data interface{}) {
-	switch t {
-	case "newResources", "galleryViewed":
-		m, ok := sdk.StampAdapter(data, adapter).(sdk.MediaInfo)
-		if !ok {
-			return
-		}
-		if m.Id == "" {
-			m.Id = m.UrlSign
-		}
-		if m.Id == "" {
-			m.Id, _ = gonanoid.New()
-		}
-		// 看没看过由报出条目的适配器判断 (MediaInfo.Played), 这里不再推测。
-		// 用户刚浏览的图集移到列表最前面, 标为「刚浏览」。
-		if t == "galleryViewed" {
-			a.store.view(m)
-			return
-		}
-		a.store.add(m, m.Played)
-	case "videoPlayed":
-		switch v := data.(type) {
-		case map[string]string:
-			a.store.markPlayed(v["Url"])
-		case map[string]interface{}:
-			s, _ := v["Url"].(string)
-			a.store.markPlayed(s)
-		}
-	}
 }
 
 // startSave 在后台保存一个条目, 进度推送给界面。

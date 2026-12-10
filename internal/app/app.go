@@ -368,6 +368,11 @@ func (a *App) bridge(adapter string) *sdk.Bridge {
 		Send:          func(t string, data interface{}) { a.onSend(adapter, t, data) },
 		SaveContent:   a.store.saveContent,
 		GetContent:    a.store.getContent,
+		UpdateMedia: func(m sdk.MediaInfo) {
+			if m, ok := sdk.StampAdapter(m, adapter).(sdk.MediaInfo); ok {
+				a.store.refresh(m)
+			}
+		},
 		// 独立程序只保存内容本身, 不保存评论与计数。
 		EnrichBySession: func(string, sdk.CommentEnrichment) {},
 		SaveYouTubeCookies: func(c string) {
@@ -459,9 +464,7 @@ func (a *App) startSave(id string) error {
 			return
 		}
 		defer a.saves.leave()
-		if queued {
-			a.store.update(id, func(e *entry) { e.Queued = false })
-		}
+		a.store.update(id, func(e *entry) { e.Queued, e.outdated = false, false })
 
 		var pmu sync.Mutex
 		var last time.Time
@@ -486,6 +489,9 @@ func (a *App) startSave(id string) error {
 			switch {
 			case p != "":
 				e.State, e.Path = "saved", p
+				if e.outdated {
+					e.State = ""
+				}
 				if err != nil {
 					e.Error = err.Error()
 				}

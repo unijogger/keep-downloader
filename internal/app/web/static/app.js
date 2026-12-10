@@ -793,7 +793,7 @@
     const m = it.media;
     return [it.state, it.queued, it.progress, it.error, it.path, m.Title, m.Description, m.Author,
       m.Duration, m.CoverUrl, kindOf(m), foundSource(m), m.Size, m.Width, m.Height, m.Suffix, m.Url, m.CanonicalURL, it.added,
-      it.just_viewed, it.preview, state.scope === 'all' ? it.played : ''].join('\u0001');
+      (m.OtherData || {}).sections, it.just_viewed, it.preview, state.scope === 'all' ? it.played : ''].join('\u0001');
   }
 
   // thumbKey 变了才重建封面: 封面地址, 或者有没有截下的图片。
@@ -900,6 +900,9 @@
       it.just_viewed && el('span', { class: 'just-viewed', text: t('justViewed') }), title);
     const main = el('div', { class: 'item-main' }, titleRow,
       excerpt && el('div', { class: 'item-excerpt', title: excerpt, text: excerpt }), meta);
+    // LinkedIn 主页的栏目在滚动时才陆续读到, 写明现在有哪些。
+    const sections = (m.OtherData || {}).sections;
+    if (sections !== undefined) main.append(el('div', { class: 'item-sections', text: sections ? t('sectionsRead', sections) : t('sectionsNone') }));
     if (it.state === 'saving' && !it.queued) {
       const pct = /^(\d{1,3})%$/.exec(it.progress || '');
       const fill = el('i');

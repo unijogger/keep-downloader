@@ -45,6 +45,8 @@ type entry struct {
 	Asset bool `json:"asset"`
 	// Preview 表示存着截下的图片, 界面经 /api/items/{id}/preview 取来当缩略图。
 	Preview bool `json:"preview"`
+
+	outdated bool // 保存期间又读到了新内容, 保存完仍可以再下载
 }
 
 // event 推送给界面: 条目新增或变化 (entry)、条目移到列表最前面 (viewed, 刚浏览的图集)、
@@ -140,6 +142,19 @@ func (s *store) add(m sdk.MediaInfo, played bool) {
 	s.byID[m.Id] = e
 	s.trimLocked(e.Asset)
 	s.publishLocked(event{"entry", *e})
+}
+
+// refresh 换上已有条目的新内容。已经下载的变回可以下载: 下载的那份缺了后来读到的部分。
+func (s *store) refresh(m sdk.MediaInfo) {
+	s.update(m.Id, func(e *entry) {
+		e.Media = m
+		switch e.State {
+		case "saved":
+			e.State = ""
+		case "saving":
+			e.outdated = true
+		}
+	})
 }
 
 // view 处理用户刚浏览的图集: 不在列表里的先加入; 移到列表最前面, 算看过, 标为「刚浏览」。

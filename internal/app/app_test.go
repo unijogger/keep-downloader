@@ -607,3 +607,65 @@ func TestCaptureSince(t *testing.T) {
 		t.Errorf("stopped: capturing=%v since=%d", v.Capturing, v.CaptureSince)
 	}
 }
+
+// 条目列出后又读到新内容: 列表换上新的; 已经下载或正在下载的, 可以再下载一次。
+func TestRefreshListedItem(t *testing.T) {
+	started, release := make(chan struct{}, 9), make(chan struct{})
+	image := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+		http.NotFound(w, nil)
+	}))
+	defer image.Close()
+
+	a := newTestApp(t)
+	b := a.bridge("linkedin_profile")
+	m := sdk.MediaInfo{Id: "p", Url: "https://www.linkedin.com/in/example/", Title: "示例用户", Classify: "article", Suffix: ".html"}
+	b.SaveContent("p", []byte(`<p>first</p><img src="`+image.URL+`/a.png">`))
+	b.Send("newResources", m)
+
+	if err := a.startSave("p"); err != nil {
+		t.Fatal(err)
+	}
+	<-started // 第一次下载停在取图片
+	m.OtherData = map[string]string{"sections": "工作经历"}
+	b.SaveContent("p", []byte("<p>second</p>"))
+	b.UpdateMedia(m)
+	close(release)
+	finished := func() entry {
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if e, _ := a.store.get("p"); e.State != "saving" {
+				return e
+			}
+		}
+		t.Fatal("still saving")
+		return entry{}
+	}
+	e := finished()
+	if page, err := os.ReadFile(e.Path); err != nil || !bytes.Contains(page, []byte("first")) {
+		t.Fatalf("first download: %q %v", page, err)
+	}
+	if e.State != "" || e.Media.OtherData["sections"] != "工作经历" || e.Media.OtherData[sdk.OtherKeyAdapter] != "linkedin_profile" {
+		t.Errorf("refreshed while saving: %+v", e)
+	}
+
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		a.jobsMu.Lock()
+		_, busy := a.jobs["p"]
+		a.jobsMu.Unlock()
+		if !busy {
+			break
+		}
+	}
+	if err := a.startSave("p"); err != nil {
+		t.Fatal(err)
+	}
+	e = finished()
+	if page, err := os.ReadFile(e.Path); err != nil || !bytes.Contains(page, []byte("second")) || e.State != "saved" {
+		t.Errorf("second download: %q %v, state %q", page, err, e.State)
+	}
+	b.UpdateMedia(m)
+	if e, _ := a.store.get("p"); e.State != "" || len(a.store.list()) != 1 {
+		t.Errorf("refreshed after saving: %+v", e)
+	}
+}

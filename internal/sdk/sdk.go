@@ -21,8 +21,11 @@ type Bridge struct {
 	MarkMedia     func(key string)
 	GetConfig     func(key string) interface{}
 	Send          func(t string, data interface{})
-	SaveContent   func(id string, data []byte)
-	GetContent    func(id string) ([]byte, bool)
+	// SaveContent 存下条目的正文, 下载时直接写出; 同一条目再存一次就换成新的。
+	SaveContent func(id string, data []byte)
+	GetContent  func(id string) ([]byte, bool)
+	// UpdateMedia 更新已经报出的条目, 按 Id 对应。只有独立程序有, 插件模式下为 nil。
+	UpdateMedia func(MediaInfo)
 	// EnrichBySession 把评论区里拿到的计数与首屏评论, 关联到 ExternalID 相同的条目。
 	// 评论可能先于条目到达, 外壳可以先暂存, 等条目报出后再补上。
 	EnrichBySession func(externalID string, e CommentEnrichment)

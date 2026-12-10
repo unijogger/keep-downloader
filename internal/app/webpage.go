@@ -3,7 +3,7 @@ package app
 // webpage.go —— 通用网页: 没有专门适配器的网站, 打开的网页提取正文后列出, 可以下载。
 //
 // 判断一个网页要不要列出:
-//  1. 只看浏览器打开网页时的主文档 (Sec-Fetch-Dest: document) 且是 text/html 的响应;
+//  1. 只看浏览器打开网页时的主文档 (sdk.IsNavigation) 且是 text/html 的响应;
 //     iframe 里的广告、接口返回的 HTML 片段都不算。
 //  2. 广告、追踪与搜索结果页一票否决 (adBlocklist)。
 //  3. 按页面结构判断像不像一篇正文 (looksLikeArticle), 挡掉应用外壳、列表页等;
@@ -96,7 +96,10 @@ func (p *webpagePlugin) Title() string           { return lang.T("其它网站",
 func (p *webpagePlugin) Category() sdk.Category  { return sdk.CategoryGeneric }
 func (p *webpagePlugin) SetBridge(b *sdk.Bridge) { p.bridge = b }
 func (p *webpagePlugin) Matches(host, path string) bool {
-	return !adapterSite(host) && !adBlocked(host, path)
+	if onSite(host, []string{"linkedin.com"}) && strings.HasPrefix(path, "/pulse/") {
+		return true // LinkedIn 的适配器只管个人主页, 文章当作普通网页提取
+	}
+	return !onSite(host, adapterSites) && !adBlocked(host, path)
 }
 
 func (p *webpagePlugin) OnRequest(*http.Request, *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -106,7 +109,7 @@ func (p *webpagePlugin) OnRequest(*http.Request, *goproxy.ProxyCtx) (*http.Reque
 // OnResponse 读出网页, 原样交还浏览器, 在后台提取正文。
 func (p *webpagePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *http.Response {
 	r := resp.Request
-	if r == nil || resp.StatusCode != http.StatusOK || !isDocumentRequest(r) {
+	if r == nil || resp.StatusCode != http.StatusOK || !sdk.IsNavigation(r) {
 		return nil
 	}
 	contentType := resp.Header.Get("Content-Type")
@@ -298,22 +301,8 @@ func looksLikeArticle(body []byte, relax bool) bool {
 	return len(body) >= 3000 && bytes.Count(body, []byte("<p")) >= 3
 }
 
-// isDocumentRequest 判断请求是不是浏览器打开网页时的主文档。
-// 不带 Sec-Fetch-Dest 的旧客户端, 按 Accept 里有没有 text/html 判断。
-func isDocumentRequest(r *http.Request) bool {
-	if r.Method != http.MethodGet {
-		return false
-	}
-	switch r.Header.Get("Sec-Fetch-Dest") {
-	case "document":
-		return true
-	case "":
-		return strings.Contains(r.Header.Get("Accept"), "text/html")
-	}
-	return false
-}
-
-// documentURL 是网页的完整地址, 去掉 # 之后的部分。
+// documentURL 是网页或资源的完整地址, 去掉 # 之后的部分与默认端口。经 CONNECT 来的请求, 地址里
+// 总带着 :443; 留着它就与适配器和网页里写的同一个地址对不上。
 func documentURL(r *http.Request) string {
 	u := *r.URL
 	if u.Host == "" {
@@ -325,6 +314,9 @@ func documentURL(r *http.Request) string {
 	if u.Host == "" {
 		return ""
 	}
+	if p := u.Port(); (u.Scheme == "https" && p == "443") || (u.Scheme == "http" && p == "80") {
+		u.Host = strings.TrimSuffix(u.Host, ":"+p)
+	}
 	u.Fragment = ""
 	u.RawFragment = ""
 	return u.String()
@@ -332,10 +324,10 @@ func documentURL(r *http.Request) string {
 
 func webpageKey(pageURL string) string { return "web:" + pageURL }
 
-// adapterSite 判断 host 是不是有专门适配器的网站。
-func adapterSite(host string) bool {
+// onSite 判断 host 是不是 sites 里的网站或它们的子域。
+func onSite(host string, sites []string) bool {
 	host = strings.ToLower(stripPort(host))
-	for _, s := range adapterSites {
+	for _, s := range sites {
 		if host == s || strings.HasSuffix(host, "."+s) {
 			return true
 		}

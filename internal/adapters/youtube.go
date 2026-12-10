@@ -753,7 +753,7 @@ func (p *YoutubePlugin) emit(m *youtubeMeta, streamURL string, reqHeader http.He
 		return
 	}
 	sign := sdk.Md5("youtube:" + m.VideoID) // 按 videoId 去重：同视频多档/音视频分轨流只发一次
-	if p.bridge.MediaIsMarked(sign) {
+	if !claim(p.bridge, sign) {
 		p.logf("[youtube] video=%s %q 已列出过(去重)→ 跳过。清空列表后重播可再列出", m.VideoID, m.Title)
 		return
 	}
@@ -802,6 +802,5 @@ func (p *YoutubePlugin) emit(m *youtubeMeta, streamURL string, reqHeader http.He
 		Played:         true, // 流过代理 = 用户已播放
 		OtherData:      other,
 	}
-	p.bridge.MarkMedia(sign)
 	p.bridge.Send("newResources", res)
 }

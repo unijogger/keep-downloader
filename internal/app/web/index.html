@@ -50,12 +50,15 @@
       <button class="nav-item active" type="button" data-view="found" data-icon="download" aria-current="true">
         <span class="nav-label" data-i18n="viewFound">可下载</span><span class="badge num" data-vcount="found"></span>
       </button>
+      <button class="nav-item" type="button" data-view="assets" data-icon="image">
+        <span class="nav-label" data-i18n="viewAssets">素材</span><span class="badge num" data-vcount="assets"></span>
+      </button>
       <button class="nav-item" type="button" data-view="saved" data-icon="folder">
         <span class="nav-label" data-i18n="viewSaved">已下载</span><span class="badge num" data-vcount="saved"></span>
       </button>
     </nav>
 
-    <nav class="nav kinds" aria-label="按类型筛选" data-i18n-aria="filterByType">
+    <nav class="nav kinds" id="kindNav" aria-label="按类型筛选" data-i18n-aria="filterByType">
       <div class="side-title" data-i18n="types">类型</div>
       <button class="nav-item active" type="button" data-kind="all" data-icon="all" aria-current="true">
         <span class="nav-label" data-i18n="kinds.all">全部</span><span class="count num" data-count="all"></span>
@@ -118,26 +121,28 @@
     <section class="panel" id="foundPanel">
       <div class="panel-head" id="foundHead">
         <input class="pick if-items" id="pickAll" type="checkbox" aria-label="选择全部可以下载的条目" data-i18n-aria="selectAll">
-        <div class="seg if-items" role="tablist" aria-label="显示范围" data-i18n-aria="scope">
+        <div class="seg if-items only-found" role="tablist" aria-label="显示范围" data-i18n-aria="scope">
           <button type="button" role="tab" data-scope="seen" aria-selected="true" title="只列出你播放或打开过的内容" data-i18n="scopeSeen" data-i18n-title="scopeSeenTitle">看过的</button>
           <button type="button" role="tab" data-scope="unseen" aria-selected="false" title="只列出页面预加载、你还没有播放或打开的内容" data-i18n="scopeUnseen" data-i18n-title="scopeUnseenTitle">没看过</button>
           <button type="button" role="tab" data-scope="all" aria-selected="false" title="还包括页面预加载的内容" data-i18n="scopeAll" data-i18n-title="scopeAllTitle">全部</button>
         </div>
+        <select class="small if-items only-assets" id="assetSize" aria-label="按尺寸筛选" data-i18n-aria="assetSize">
+          <option value="0" data-i18n="sizeAny">全部尺寸</option>
+          <option value="200" data-i18n="size200" selected>200 px 以上</option>
+          <option value="500" data-i18n="size500">500 px 以上</option>
+          <option value="1000" data-i18n="size1000">1000 px 以上</option>
+        </select>
         <span class="pick-actions if-items" id="pickActions" hidden>
           <span class="pick-count num" id="pickCount"></span>
           <button class="btn primary small" id="downloadSelected" type="button"></button>
           <button class="btn ghost small" id="clearPick" type="button" data-i18n="clearSelection">取消选择</button>
         </span>
         <span class="head-tools">
-          <label class="list-switch" title="临时列出网页里的图片、视频、音频和文档，重启程序后自动关闭" data-i18n-title="resourceCaptureTitle">
-            <span class="switch"><input type="checkbox" role="switch" id="resourceCapture"><span></span></span>
-            <span data-i18n="resourceCapture">资源捕获</span>
-          </label>
-          <label class="list-switch" title="2 KB 以上的网页都提取正文，不只是看起来像文章的" data-i18n-title="relaxWebpageTitle">
+          <label class="list-switch only-found" title="2 KB 以上的网页都提取正文，不只是看起来像文章的" data-i18n-title="relaxWebpageTitle">
             <span class="switch"><input type="checkbox" role="switch" id="relaxWebpage"><span></span></span>
             <span data-i18n="relaxWebpage">网页宽松</span>
           </label>
-          <select class="small if-items" id="foundSort" aria-label="排序" data-i18n-aria="sortBy">
+          <select class="small if-items only-found" id="foundSort" aria-label="排序" data-i18n-aria="sortBy">
             <option value="time" data-i18n="sortTime">按时间</option>
             <option value="name" data-i18n="sortName">按名称</option>
             <option value="size" data-i18n="sortSize">按大小</option>
@@ -159,6 +164,7 @@
           <button class="c-src" type="button" data-sort="source" data-i18n="colSource">来源</button>
           <button class="c-author" type="button" data-sort="author" data-i18n="colAuthor">作者</button>
           <button class="c-dur" type="button" data-sort="duration" data-i18n="colDuration">时长</button>
+          <button class="c-size" type="button" data-sort="size" data-i18n="colSize">大小</button>
           <button class="c-date" type="button" data-sort="saved" data-i18n="colSaved">下载时间</button>
         </div>
         <ol class="tbody" id="savedRows"></ol>
@@ -221,6 +227,15 @@
                 <option value="3" data-i18n="quality3">标清</option>
                 <option value="4" data-i18n="quality4">流畅</option>
               </select>
+            </div>
+          </div>
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="subtitles" data-i18n="subtitles">下载字幕</label>
+              <div class="setting-hint" data-i18n="subtitlesHint">下载 YouTube 和哔哩哔哩的视频时一并下载字幕，存成视频旁边的 .srt 文件。YouTube 下载原语言的自动字幕和简体中文字幕，被它限流时可能缺少。</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch"><input type="checkbox" role="switch" id="subtitles"><span></span></label>
             </div>
           </div>
           <div class="setting">
@@ -401,7 +416,7 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
-<!-- 资源捕获截下的图片放大预览: 点一下或按 Esc 关闭。 -->
+<!-- 截下的网页图片放大预览: 点一下或按 Esc 关闭。 -->
 <dialog class="lightbox" id="lightbox" aria-label="图片预览" data-i18n-aria="imagePreview">
   <img id="lightboxImg" alt="">
 </dialog>

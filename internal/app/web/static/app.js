@@ -43,7 +43,7 @@
   const isKind = (k) => KINDS.includes(k);
   const kindName = (k) => t(isKind(k) ? 'kind.' + k : 'kind.other');
   const DOC_EXT = /^\.(pdf|docx?|pptx?|xlsx?|epub|txt|md)$/i;
-  const VIEW_TITLES = { found: 'viewFound', saved: 'viewSaved', settings: 'viewSettings' };
+  const VIEW_TITLES = { found: 'viewFound', assets: 'viewAssets', saved: 'viewSaved', settings: 'viewSettings' };
   const ICONS = {
     video: '<rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.75"/><path d="M6.75 6v4l3.25-2z" fill="currentColor" stroke="none"/>',
     audio: '<path d="M2.75 7v2M5.25 5v6M7.75 2.75v10.5M10.25 5v6M12.75 7v2"/>',
@@ -66,7 +66,7 @@
 
   const state = {
     app: null,
-    view: 'found', // found: 可下载; saved: 已下载; settings: 设置
+    view: 'found', // found: 可下载; assets: 素材; saved: 已下载; settings: 设置
     listView: 'found', // 最近看的列表, 在设置里点类型或来源时回到它
     items: new Map(), // id → 条目
     order: [], // 新的在前
@@ -74,6 +74,7 @@
     source: '', // 按来源筛选, 空表示不筛
     sourcesOpen: false, // 来源多时, 是否已展开全部
     scope: 'seen', // seen: 看过的; all: 全部; unseen: 没看过
+    assetSize: 200, // 素材只列出长边不小于它的图片, 0 表示全部; 默认滤掉图标与小头像
     foundSort: 'time', // 可下载的排序: time、name、size、kind、source
     query: '',
     since: 0, // 代理开启的时间 (毫秒)
@@ -328,7 +329,7 @@
     }
     const mod = s.os === 'darwin' ? '⌘' : 'Ctrl+';
     $('searchKey').textContent = mod + 'F';
-    const keys = { found: '1', saved: '2', settings: ',' };
+    const keys = { found: '1', assets: '2', saved: '3', settings: ',' };
     for (const b of document.querySelectorAll('[data-view]')) b.title = mod + keys[b.dataset.view];
     $('updateBtn').hidden = !s.update;
     if (s.update) $('updateVersion').textContent = s.update.version;
@@ -436,12 +437,12 @@
     $('viewTitle').textContent = t(VIEW_TITLES[v]);
     $('searchBox').hidden = v === 'settings';
     $('savedFolderBtn').hidden = v !== 'saved';
-    $('foundPanel').hidden = v !== 'found';
+    $('foundPanel').hidden = v !== 'found' && v !== 'assets';
     $('savedPanel').hidden = v !== 'saved';
     $('settingsView').hidden = v !== 'settings';
     $('banner').hidden = v === 'settings' || !state.app.capturing || state.app.trusted;
     renderFilters();
-    if (v === 'found') renderFound();
+    if (v === 'found' || v === 'assets') renderFound();
     else if (v === 'saved') renderSaved();
     else {
       $('viewCount').textContent = '';
@@ -459,23 +460,25 @@
     });
   }
 
-  // facetRows 是当前列表 (可下载或已下载) 里每一条的类型与来源, 侧栏据此计数。
+  // facetRows 是当前列表 (可下载、素材或已下载) 里每一条的类型与来源, 侧栏据此计数。
   function facetRows() {
     if (state.listView === 'saved') {
       return (state.library ? state.library.items : []).map((x) => ({ kind: x.kind, source: x.source || '' }));
     }
-    return foundItems().filter(inScope).map((it) => ({ kind: kindOf(it.media), source: foundSource(it.media) }));
+    return listed(state.listView).map((it) => ({ kind: kindOf(it.media), source: foundSource(it.media) }));
   }
 
   // renderSide 更新侧栏的计数。类型的计数只按来源筛, 来源的计数只按类型筛:
   // 选了一个来源, 仍看得出它下面各类型有几条, 反过来也一样。
   function renderSide() {
-    const scoped = foundItems().filter(inScope);
-    const lib = state.library ? state.library.items : null;
     for (const node of document.querySelectorAll('[data-vcount]')) {
-      const n = node.dataset.vcount === 'found' ? scoped.length : (lib ? lib.length : 0);
+      const v = node.dataset.vcount;
+      const n = v === 'saved' ? (state.library ? state.library.items.length : 0) : listed(v).length;
       node.textContent = n ? String(n) : '';
     }
+    // 素材只有图片, 不按类型筛; 可下载里没有单张的图片。
+    $('kindNav').hidden = state.listView === 'assets';
+    document.querySelector('[data-kind="image"]').hidden = state.listView !== 'saved';
     const facets = facetRows();
     const counts = { all: 0 };
     for (const f of facets) {
@@ -593,6 +596,7 @@
 
   function foundEmpty(all) {
     if (state.query) return searchEmpty();
+    if (state.view === 'assets') return assetsEmpty(all);
     if (all.length) {
       if (state.scope === 'seen' && !all.some(inScope)) {
         return {
@@ -632,7 +636,35 @@
     };
   }
 
-  // ---- 可下载 ----
+  function assetsEmpty(all) {
+    if (all.length) {
+      if (listed('assets').length) return filterEmpty(false);
+      return {
+        key: 'small\u0001' + state.assetSize + '\u0001' + all.length,
+        build: () => emptyState({
+          glyph: 'image', title: t('assetsTooSmall', state.assetSize), text: t('assetsTooSmallText', all.length),
+          actions: [button(t('showAnySize'), () => setAssetSize(0))],
+        }),
+      };
+    }
+    if (!state.app.capturing) {
+      return {
+        key: 'assetsIdle',
+        build: () => emptyState({
+          glyph: 'power', title: t('proxyOff'),
+          text: [t('assetsIdleText')[0], el('br'), t('assetsIdleText')[1]],
+        }),
+      };
+    }
+    return {
+      key: 'assetsWaiting',
+      build: () => emptyState({ glyph: 'image', live: true, title: t('assetsWaiting'), text: t('assetsWaitingText') }),
+    };
+  }
+
+  // ---- 可下载与素材 ----
+
+  // 两个列表共用一个面板: 勾选、下载与清空一样, 可下载是一行一条, 素材是图片的网格。
 
   async function loadItems() {
     const list = await api('/api/items');
@@ -645,8 +677,22 @@
     render();
   }
 
-  function foundItems() {
-    return state.order.map((id) => state.items.get(id));
+  // itemsIn 是一个列表 (found 或 assets) 的全部条目; listed 再按范围或尺寸筛过。
+  function itemsIn(view) {
+    return state.order.map((id) => state.items.get(id)).filter((it) => !!it.asset === (view === 'assets'));
+  }
+
+  function listed(view) {
+    return itemsIn(view).filter(view === 'assets' ? bigEnough : inScope);
+  }
+
+  // bigEnough 按长边筛图片: 网页里的照片常是 250 × 187 这样的, 按短边会滤掉。
+  // 读不出尺寸的不筛掉, 只有 SVG 例外: 它没有固定的尺寸, 多半是图标。
+  function bigEnough(it) {
+    const m = it.media;
+    if (!state.assetSize) return true;
+    if (!m.Width || !m.Height) return m.Suffix !== '.svg';
+    return Math.max(m.Width, m.Height) >= state.assetSize;
   }
 
   // inScope 按范围筛: 看过的、全部、没看过。看没看过由报出条目的适配器判断。
@@ -682,13 +728,14 @@
   }
 
   function shownFound() {
-    const shown = foundItems().filter(inScope).filter(matches);
-    const cmp = FOUND_SORTS[state.foundSort];
+    const shown = listed(state.listView).filter(matches);
+    const cmp = state.listView === 'found' && FOUND_SORTS[state.foundSort];
     return cmp ? shown.sort(cmp) : shown;
   }
 
   function renderFound() {
-    const all = foundItems();
+    const assets = state.view === 'assets';
+    const all = itemsIn(state.view);
     const shown = shownFound();
     // 勾选只留在看得见、还能下载的条目上: 筛选后看不见的不会被一起下载。
     const pickable = shown.filter(canSave).map((it) => it.media.Id);
@@ -696,7 +743,8 @@
     for (const id of state.selected) if (!keep.has(id)) state.selected.delete(id);
     renderPickHead(pickable.length);
     $('viewCount').textContent = shown.length ? String(shown.length) : '';
-    // 列表完全是空的时候, 范围、勾选、排序和清空都没有用处, 收起来; 两个开关仍在, 可以先打开再浏览。
+    $('foundPanel').classList.toggle('assets', assets);
+    // 列表完全是空的时候, 范围、勾选、排序和清空都没有用处, 收起来; 网页宽松仍在, 可以先打开再浏览。
     $('foundHead').classList.toggle('bare', all.length === 0);
     renderListSwitches();
 
@@ -711,8 +759,9 @@
     showEmpty('foundEmpty', null);
     list.hidden = false;
     // 只移动和替换变了的行, 不动的行留在原处: 封面不重新加载, 按钮也不丢焦点。
+    const nodes = shown.map(row); // 变了的行在这里就地替换, 之后再取第一行
     let cur = list.firstChild;
-    for (const node of shown.map(row)) {
+    for (const node of nodes) {
       if (node === cur) cur = cur.nextSibling;
       else list.insertBefore(node, cur);
     }
@@ -735,14 +784,15 @@
     $('pickActions').hidden = n === 0;
     // 勾选时右边的开关、排序与清空让出位置给「下载 N 条」。
     $('foundHead').classList.toggle('picking', n > 0);
-    $('pickCount').textContent = t('selected', n);
-    $('downloadSelected').replaceChildren(icon('download'), t('downloadN', n));
+    const assets = state.view === 'assets';
+    $('pickCount').textContent = t(assets ? 'selectedImages' : 'selected', n);
+    $('downloadSelected').replaceChildren(icon('download'), t(assets ? 'downloadImages' : 'downloadN', n));
   }
 
   function rowKey(it) {
     const m = it.media;
     return [it.state, it.queued, it.progress, it.error, it.path, m.Title, m.Description, m.Author,
-      m.Duration, m.CoverUrl, kindOf(m), foundSource(m), m.Size, m.Suffix, m.Url, m.CanonicalURL, it.added,
+      m.Duration, m.CoverUrl, kindOf(m), foundSource(m), m.Size, m.Width, m.Height, m.Suffix, m.Url, m.CanonicalURL, it.added,
       it.just_viewed, it.preview, state.scope === 'all' ? it.played : ''].join('\u0001');
   }
 
@@ -760,7 +810,7 @@
       node = old.node;
     } else {
       const thumb = old && old.cover === thumbKey(it) ? old.thumb : buildThumb(it);
-      node = buildRow(it, thumb);
+      node = it.asset ? buildAsset(it, thumb) : buildRow(it, thumb);
       if (old && old.node.parentNode) old.node.replaceWith(node);
       rows.set(id, { key, node, thumb, cover: thumbKey(it) });
     }
@@ -776,7 +826,7 @@
     return node;
   }
 
-  // buildThumb 是条目左边的一块。有封面就放封面, 资源捕获截下的图片用截下的那张; 都没有或加载
+  // buildThumb 是条目左边的一块。有封面就放封面, 网页图片用截下的那张; 都没有或加载
   // 不出来时 (文章多半没有), 同样大小的一块写上类型和来自哪个网站, 行仍然对齐。
   // 截下的图片点一下放大预览。
   function buildThumb(it) {
@@ -860,6 +910,41 @@
       ? el('input', { type: 'checkbox', class: 'pick', 'aria-label': t('selectItem', title), onclick: (e) => togglePick(id, e) })
       : el('span', { class: 'pick' });
     return el('li', { class: 'item' }, pick, thumb, main, actions(it));
+  }
+
+  // buildAsset 是素材网格里的一张图: 上面是图片, 点一下放大; 下面是尺寸、格式与大小, 右边是下载。
+  // 勾选框在图片左上角; 完整的文件名、来源与地址在提示里。
+  function buildAsset(it, thumb) {
+    const m = it.media;
+    const id = m.Id;
+    const title = titleOf(m);
+    const pick = canSave(it)
+      ? el('input', { type: 'checkbox', class: 'pick', 'aria-label': t('selectItem', title), onclick: (e) => togglePick(id, e) })
+      : el('span', { class: 'pick' });
+    const iconButton = (glyph, text, onclick, cls) => el('button', {
+      class: 'btn small icon-only ' + cls, type: 'button', title: text, 'aria-label': text, onclick,
+    }, icon(glyph));
+    const size = m.Width > 0 && m.Height > 0 ? `${m.Width} × ${m.Height}` : '';
+    const file = [extTag(m.Suffix), m.Size > 0 && fileSize(m.Size)].filter(Boolean).join(' · ');
+    let status = null;
+    const acts = [];
+    if (it.state === 'saving') {
+      status = el('span', { class: 'asset-status', text: it.queued ? t('queued') : (it.progress || t('preparing')) });
+      acts.push(iconButton('close', t('cancel'), () => act('/api/items/cancel', id), 'ghost'));
+    } else if (it.state === 'saved') {
+      status = el('span', { class: 'asset-status saved-mark' }, icon('check'), t('downloaded'));
+      acts.push(iconButton('folder', t('showInFolder'), () => act('/api/items/reveal', id), 'ghost'));
+    } else {
+      if (it.state === 'error') status = el('span', { class: 'asset-status failed', title: it.error, text: t('downloadFailed') });
+      acts.push(iconButton('link', t('copyLink'), () => copyLink(linkOf(m)), 'ghost copy-link'),
+        iconButton('download', t(it.state === 'error' ? 'retry' : 'download'), () => act('/api/items/save', id), 'tonal'));
+    }
+    return el('li', { class: 'asset' }, pick, thumb,
+      el('div', { class: 'asset-foot' },
+        el('div', { class: 'asset-info', title: [title, sourceName(foundSource(m)), linkOf(m)].filter(Boolean).join('\n') },
+          el('div', { class: 'asset-size num', text: size || file }),
+          status || (size && el('div', { class: 'asset-file num', text: file }))),
+        ...acts));
   }
 
   function actions(it) {
@@ -947,11 +1032,12 @@
   // downloadSelected 按列表里的先后下载勾选的条目。程序同时只下载几条, 其余的显示「排队中」。
   async function downloadSelected() {
     const ids = shownFound().map((it) => it.media.Id).filter((id) => state.selected.has(id));
+    const started = state.view === 'assets' ? 'imagesStarted' : 'batchStarted';
     clearPick();
     try {
       const r = await api('/api/items/save-many', { ids });
       // 告诉用户开始了几条、跳过了几条 (勾选后才下载完或开始下载的)。
-      if (r.started || r.skipped) toast(t('batchStarted', r.started || 0, r.skipped || 0));
+      if (r.started || r.skipped) toast(t(started, r.started || 0, r.skipped || 0));
     } catch (e) {
       toast(e.message);
     }
@@ -960,7 +1046,7 @@
   // ---- 已下载 ----
 
   let libRequest = null;
-  // loadLibrary 重新读存储位置里的记录; 正在读时不重复发请求, 读完再读一次。
+  // loadLibrary 重新读已下载的列表; 正在读时不重复发请求, 读完再读一次。
   function loadLibrary() {
     if (libRequest) {
       libRequest.again = true;
@@ -992,6 +1078,7 @@
     source: { text: true, get: (x) => sourceName(x.source) },
     author: { text: true, get: (x) => x.author || '' },
     duration: { get: (x) => x.duration || 0 },
+    size: { get: (x) => x.size || 0 },
     saved: { get: (x) => x.saved },
   };
 
@@ -1081,6 +1168,7 @@
     el('span', { class: 'scell c-src', text: sourceName(it.source) }),
     el('span', { class: 'scell c-author', title: it.author || null, text: it.author || '' }),
     el('span', { class: 'scell c-dur num', text: it.duration > 0 ? duration(it.duration) : '' }),
+    el('span', { class: 'scell c-size num', text: it.size > 0 ? fileSize(it.size) : '' }),
     el('span', { class: 'scell c-date', title: new Date(it.saved).toLocaleString(locale(), lang === 'en' ? {} : { hour12: false }), text: shortDate(it.saved, grouped) }),
     el('span', { class: 'srow-actions' },
       button(t('open'), open, 'small'),
@@ -1144,6 +1232,7 @@
     fill($('filenameLen'), String(cfg.filename_len || 80));
     $('filenameTime').checked = !!cfg.filename_time;
     $('transcodeHevc').checked = !!cfg.transcode_hevc;
+    $('subtitles').checked = !!cfg.subtitles;
     fill($('segments'), String(cfg.segments || 4));
     fill($('userAgent'), cfg.user_agent || '');
     fill($('useHeaders'), cfg.use_headers || '');
@@ -1199,6 +1288,7 @@
     onChange('filenameLen', () => ({ filename_len: num('filenameLen') }), 'filenameLenErr');
     onChange('filenameTime', () => ({ filename_time: $('filenameTime').checked }));
     onChange('transcodeHevc', () => ({ transcode_hevc: $('transcodeHevc').checked }));
+    onChange('subtitles', () => ({ subtitles: $('subtitles').checked }));
     onChange('segments', () => ({ segments: num('segments') }), 'segmentsErr');
     onChange('userAgent', () => ({ user_agent: $('userAgent').value }), 'userAgentErr');
     onChange('useHeaders', () => ({ use_headers: $('useHeaders').value }), 'useHeadersErr');
@@ -1238,7 +1328,13 @@
   function setView(view) {
     if (state.view === view) return;
     state.view = view;
-    if (view !== 'settings') state.listView = view;
+    if (view !== 'settings' && view !== state.listView) {
+      // 素材的来源是各个网站, 与另外两个列表对不上, 进出素材时取消筛选; 可下载里没有图片这一类。
+      if (view === 'assets' || state.listView === 'assets') state.source = '';
+      if (view === 'assets' || (view === 'found' && state.kind === 'image')) markKind('all');
+      state.listView = view;
+      $('list').replaceChildren();
+    }
     state.selected.clear();
     state.anchor = null;
     for (const b of document.querySelectorAll('[data-view]')) {
@@ -1259,21 +1355,19 @@
 
   // ---- 「可下载」列表上方的开关与排序 ----
 
-  // renderListSwitches 让资源捕获与网页宽松两个开关与程序的状态一致。
+  // renderListSwitches 让网页宽松的开关与程序的状态一致。
   function renderListSwitches() {
     const s = state.app;
     if (!s) return;
-    $('resourceCapture').checked = !!s.resource_capture;
     $('relaxWebpage').checked = !!(s.settings && s.settings.relax_webpage);
   }
 
-  // setListSwitch 打开或关闭一个开关; 失败时拨回原处。
-  async function setListSwitch(path, input, onText, offText) {
+  // setRelaxWebpage 打开或关闭网页宽松; 失败时拨回原处。
+  async function setRelaxWebpage(input) {
     const on = input.checked;
     try {
-      applyState(await api(path, { on }));
-      const text = on ? onText : offText;
-      if (text) toast(text);
+      applyState(await api('/api/relax-webpage', { on }));
+      if (on) toast(t('relaxWebpageOn'));
     } catch (e) {
       input.checked = !on;
       toast(e.message);
@@ -1285,7 +1379,14 @@
     render();
   }
 
-  function setKind(kind) {
+  function setAssetSize(px) {
+    state.assetSize = px;
+    $('assetSize').value = String(px);
+    render();
+  }
+
+  // markKind 记下选中的类型, 不重新绘制。
+  function markKind(kind) {
     state.kind = kind;
     for (const b of document.querySelectorAll('[data-kind]')) {
       const on = b.dataset.kind === kind;
@@ -1293,6 +1394,10 @@
       if (on) b.setAttribute('aria-current', 'true');
       else b.removeAttribute('aria-current');
     }
+  }
+
+  function setKind(kind) {
+    markKind(kind);
     if (state.view === 'settings') setView(state.listView);
     else render();
   }
@@ -1391,11 +1496,10 @@
   bindMoreSettings();
   // 清空只移除列表里的条目，已下载的文件不受影响，重新打开网页内容会再出现，所以不再先问一句。
   $('clearBtn').addEventListener('click', () => {
-    api('/api/items/clear', {}).catch((e) => toast(e.message));
+    api('/api/items/clear', { assets: state.view === 'assets' }).catch((e) => toast(e.message));
   });
-  $('resourceCapture').addEventListener('change', (e) =>
-    setListSwitch('/api/resource-capture', e.target, t('resourceCaptureOn'), t('resourceCaptureOff')));
-  $('relaxWebpage').addEventListener('change', (e) => setListSwitch('/api/relax-webpage', e.target, t('relaxWebpageOn'), ''));
+  $('relaxWebpage').addEventListener('change', (e) => setRelaxWebpage(e.target));
+  $('assetSize').addEventListener('change', (e) => setAssetSize(Number(e.target.value)));
   $('foundSort').addEventListener('change', (e) => setFoundSort(e.target.value));
   $('lightbox').addEventListener('click', () => $('lightbox').close());
   $('lightbox').addEventListener('close', () => $('lightboxImg').removeAttribute('src'));
@@ -1440,10 +1544,10 @@
     } else if (k === ',') {
       e.preventDefault();
       setView('settings');
-    } else if (k === '1' || k === '2') {
+    } else if (k === '1' || k === '2' || k === '3') {
       e.preventDefault();
-      setView(k === '1' ? 'found' : 'saved');
-    } else if (k === 'a' && state.view === 'found' && !typing(e.target)) {
+      setView({ 1: 'found', 2: 'assets', 3: 'saved' }[k]);
+    } else if (k === 'a' && (state.view === 'found' || state.view === 'assets') && !typing(e.target)) {
       e.preventDefault();
       const ids = shownFound().filter(canSave).map((it) => it.media.Id);
       state.selected = new Set(ids);

@@ -4,9 +4,11 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/net/publicsuffix"
 )
@@ -57,4 +59,22 @@ func DiagDir() (string, error) {
 		return "", err
 	}
 	return diag, nil
+}
+
+// IsNavigation 判断请求是不是浏览器打开一个网页 (主文档)。网站用 Service Worker 转发网页时,
+// Sec-Fetch-Dest 从 document 变成 empty, Sec-Fetch-Mode 仍是 navigate。不带这些头的旧客户端,
+// 按 Accept 里有没有 text/html 判断。
+func IsNavigation(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Dest") {
+	case "document":
+		return true
+	case "empty":
+		return r.Header.Get("Sec-Fetch-Mode") == "navigate"
+	case "":
+		return strings.Contains(r.Header.Get("Accept"), "text/html")
+	}
+	return false
 }

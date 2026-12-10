@@ -473,6 +473,8 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 #foundHead { flex-wrap: wrap; row-gap: 8px; height: auto; min-height: 52px; padding-top: 11px; padding-bottom: 11px; }
 #foundHead.bare .if-items { display: none; }
 #foundHead.picking .head-tools { display: none; }
+.panel.assets .only-found, .panel:not(.assets) .only-assets { display: none; }
+.panel.assets #foundHead.bare { display: none; }
 
 .head-tools { display: inline-flex; align-items: center; gap: 14px; margin-left: auto; }
 
@@ -660,13 +662,58 @@ select.small { height: 26px; min-width: 0; padding: 0 26px 0 9px; font-size: 12.
 .saved-mark { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; font-size: 12.5px; font-weight: 600; color: var(--accent-ink); }
 .saved-mark .icon { width: 14px; height: 14px; stroke-width: 2; }
 
+/* ---- 素材: 网页图片的网格 ---- */
+
+.panel.assets .list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  align-content: start;
+  gap: 6px;
+  padding: 14px;
+}
+
+.asset { position: relative; min-width: 0; padding: 8px; border-radius: 12px; }
+.asset:hover { background: var(--row-hover); }
+.asset.selected { background: var(--accent-soft); }
+.asset.fresh { animation: fresh 1.8s ease-out; }
+
+/* 图片完整显示, 不裁切: 挑素材要看得出横竖与留白。 */
+.asset .thumb { width: 100%; height: 132px; }
+.asset .thumb img { position: absolute; inset: 0; object-fit: contain; }
+.asset .thumb:focus-visible { outline-offset: -2px; }
+
+.asset > input.pick {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  z-index: 1;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.asset > span.pick { display: none; }
+
+.asset-foot { display: flex; align-items: center; gap: 2px; height: 44px; padding: 8px 0 0 2px; }
+.asset-info { flex: 1; min-width: 0; line-height: 1.35; }
+.asset-size, .asset-file, .asset-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-size { font-size: 12.5px; font-weight: 500; color: var(--ink-2); }
+.asset-file, .asset-status { font-size: 11.5px; color: var(--muted); }
+.asset-status.saved-mark { display: flex; gap: 3px; margin: 0; color: var(--accent-ink); }
+.asset-status.saved-mark .icon { width: 12px; height: 12px; }
+.asset-status.failed { color: var(--danger); }
+.asset-foot .btn { flex: none; }
+.asset .copy-link { opacity: 0; }
+.asset:hover .copy-link, .asset:focus-within .copy-link { opacity: 1; }
+
 /* ---- 已下载 ---- */
 
 .table { flex: 1; min-height: 0; overflow: auto; }
 
 .thead, .srow {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 96px 140px 64px 112px;
+  grid-template-columns: 32px minmax(0, 1fr) 96px 140px 64px 72px 112px;
   align-items: center;
   gap: 16px;
   padding: 0 20px;
@@ -696,7 +743,7 @@ select.small { height: 26px; min-width: 0; padding: 0 26px 0 9px; font-size: 12.
 .thead button[data-dir]::after { margin-left: 4px; font-weight: 400; color: var(--muted); }
 .thead button[data-dir="asc"]::after { content: "↑"; }
 .thead button[data-dir="desc"]::after { content: "↓"; }
-.thead .c-dur, .srow .c-dur { text-align: right; }
+.thead .c-dur, .srow .c-dur, .thead .c-size, .srow .c-size { text-align: right; }
 
 .tbody { margin: 0; padding: 4px 0 12px; list-style: none; }
 
@@ -990,7 +1037,7 @@ html:not([data-os="darwin"]) ::-webkit-scrollbar-thumb { border: 4px solid trans
 html:not([data-os="darwin"]) ::-webkit-scrollbar-track { background: transparent; }
 
 @media (max-width: 1180px) {
-  .thead, .srow { grid-template-columns: 32px minmax(0, 1fr) 96px 64px 112px; }
+  .thead, .srow { grid-template-columns: 32px minmax(0, 1fr) 96px 64px 72px 112px; }
   .c-author { display: none; }
 }
 
@@ -1000,7 +1047,7 @@ html:not([data-os="darwin"]) ::-webkit-scrollbar-track { background: transparent
   .item + .item::before { left: 51px; }
   .thumb { width: 96px; height: 54px; }
   .item-actions { grid-column: 3; }
-  .thead, .srow { grid-template-columns: 32px minmax(0, 1fr) 64px 104px; }
+  .thead, .srow { grid-template-columns: 32px minmax(0, 1fr) 64px 72px 104px; }
   .c-src { display: none; }
 }
 

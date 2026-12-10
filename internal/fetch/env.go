@@ -30,7 +30,9 @@ type Env struct {
 	UseHeaders func() string
 	// Segments 返回通用下载的分段数, <=0 时取 4。
 	Segments func() int
-	Logf     func(format string, args ...any)
+	// Subtitles 返回下载 YouTube 与哔哩哔哩视频时要不要一并下载字幕; nil 表示要。
+	Subtitles func() bool
+	Logf      func(format string, args ...any)
 }
 
 var (
@@ -152,6 +154,11 @@ func headerAllowList() map[string]bool {
 		}
 	}
 	return allow
+}
+
+func wantSubtitles() bool {
+	f := current().Subtitles
+	return f == nil || f()
 }
 
 func segments() int {

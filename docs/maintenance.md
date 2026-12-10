@@ -15,6 +15,7 @@
 | `last_wxfinder_type2_hit.txt` | 收到评论接口的上报 | 证明评论通路走到了插件 |
 | `last_objectdesc.json` | 收到视频元数据上报 | 核对标题、作者、视频地址、`decodeKey` 所在的层级 |
 | `last_commentreq.json`、`last_commentres.json` | 收到评论接口的请求与响应 | 评论字段映射变化时先看这两份 |
+| `last_linkedin_profile.html` | 打开 LinkedIn 个人主页，但没有解析出资料 | 对照收到的网页修解析。含登录后的页面内容，只有本人可读，不要公开 |
 | `invoke_trace.jsonl` | 页面每调用一种新的 `bridge.invoke` | 微信改了方法名或接口地址时，从这里直接看出新名字 |
 
 **看诊断文件之前先核对修改时间。** 文件存在只说明某次运行写过它，不说明这一次也执行到了那里。

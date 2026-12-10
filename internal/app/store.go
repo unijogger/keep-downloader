@@ -2,6 +2,7 @@ package app
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -9,8 +10,18 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 )
 
-// maxEntries 是列表最多保留的条目数, 超出时丢弃最早的未保存条目。
-const maxEntries = 1000
+// maxEntries 与 maxAssets 是「可下载」与「素材」各自最多保留的条目数, 超出时丢弃最早的未保存条目。
+// 分开计: 一个网页就有几十张图片, 合在一起会把视频与文章挤掉。
+const (
+	maxEntries = 1000
+	maxAssets  = 1000
+)
+
+// assetMark 是网页图片的去重标记的前缀。「可下载」与「素材」分开清空, 各清各的标记。
+const assetMark = "asset:"
+
+// eventBuffer 是每个界面连接积压的事件数。打开一个图片多的网页时, 一下子有上百个条目。
+const eventBuffer = 1024
 
 // maxPreviewBytes 是一张截下的图片最多保留的字节数, 更大的不留, 下载时再从网上取。
 const maxPreviewBytes = 10 << 20
@@ -30,6 +41,8 @@ type entry struct {
 	Added    time.Time     `json:"added"`
 	// JustViewed 标出用户刚浏览的图集, 只有最近一个带这个标记。
 	JustViewed bool `json:"just_viewed"`
+	// Asset 表示条目是网页图片, 列在「素材」里; 其余的列在「可下载」里。
+	Asset bool `json:"asset"`
 	// Preview 表示存着截下的图片, 界面经 /api/items/{id}/preview 取来当缩略图。
 	Preview bool `json:"preview"`
 }
@@ -45,12 +58,11 @@ type store struct {
 	mu       sync.Mutex
 	entries  []*entry // 新的在前
 	byID     map[string]*entry
-	contents map[string][]byte                // 适配器经 SaveContent 存下的正文
-	marks    map[string]bool                  // 适配器的去重标记
-	comments map[string]sdk.CommentEnrichment // 平台条目标识 → 评论区数据
+	contents map[string][]byte // 适配器经 SaveContent 存下的正文
+	marks    map[string]bool   // 适配器的去重标记
 	subs     map[chan event]struct{}
 
-	previews     map[string][]byte // 资源捕获截下的图片, 按条目 Id
+	previews     map[string][]byte // 截下的网页图片, 按条目 Id
 	previewOrder []string          // 截下的先后, 合计超出上限时先丢最早的
 	previewBytes int               // previews 合计的字节数
 }
@@ -60,14 +72,13 @@ func newStore() *store {
 		byID:     map[string]*entry{},
 		contents: map[string][]byte{},
 		marks:    map[string]bool{},
-		comments: map[string]sdk.CommentEnrichment{},
 		subs:     map[chan event]struct{}{},
 		previews: map[string][]byte{},
 	}
 }
 
 func (s *store) subscribe() chan event {
-	ch := make(chan event, 64)
+	ch := make(chan event, eventBuffer)
 	s.mu.Lock()
 	s.subs[ch] = struct{}{}
 	s.mu.Unlock()
@@ -96,22 +107,38 @@ func (s *store) publish(ev event) {
 	s.mu.Unlock()
 }
 
-// add 加入一个新条目; 同一 Id 已经在列表里时不重复加入, 只合并「已播放」。
+// add 加入一个新条目; 同一 Id 已经在列表里时不重复加入, 只合并「已播放」。ContentKey 相同的是
+// 同一内容换了地址, 也不重复加入, 而是换上新的地址, 播放与下载都要用它; 正在保存或已保存的不换。
 func (s *store) add(m sdk.MediaInfo, played bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e, ok := s.byID[m.Id]; ok {
-		if played && !e.Played {
-			e.Played = true
+	e := s.byID[m.Id]
+	if e == nil && m.ContentKey != "" {
+		for _, x := range s.entries {
+			if x.Media.ContentKey == m.ContentKey {
+				e, m.Id = x, x.Media.Id
+				break
+			}
+		}
+	}
+	if e != nil {
+		changed := false
+		if m.ContentKey != "" && m.Url != e.Media.Url && e.State != "saving" && e.State != "saved" {
+			e.Media, changed = m, true
+		}
+		if (played || m.Played) && !e.Played {
+			e.Played, changed = true, true
+		}
+		if changed {
 			s.publishLocked(event{"entry", *e})
 		}
 		return
 	}
-	e := &entry{Media: m, Played: played || m.Played, Added: time.Now()}
+	e = &entry{Media: m, Played: played || m.Played, Asset: isAsset(m), Added: time.Now()}
 	_, e.Preview = s.previews[m.Id]
 	s.entries = append([]*entry{e}, s.entries...)
 	s.byID[m.Id] = e
-	s.trimLocked()
+	s.trimLocked(e.Asset)
 	s.publishLocked(event{"entry", *e})
 }
 
@@ -141,15 +168,43 @@ func (s *store) view(m sdk.MediaInfo) {
 	}
 	e.Played, e.JustViewed = true, true
 	s.entries = append([]*entry{e}, s.entries...)
-	s.trimLocked()
+	s.trimLocked(e.Asset)
 	s.publishLocked(event{"viewed", *e})
 }
 
-func (s *store) trimLocked() {
-	for len(s.entries) > maxEntries {
+// isAsset 判断条目是不是网页图片, 即「其它资源」适配器报出的图片。
+func isAsset(m sdk.MediaInfo) bool {
+	return m.Classify == "image" && m.OtherData[sdk.OtherKeyAdapter] == resourcesName
+}
+
+// isCover 判断 rawURL 是不是某个条目的封面, 不看协议。
+func (s *store) isCover(rawURL string) bool {
+	_, want, _ := strings.Cut(rawURL, "://")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.entries {
+		if _, cover, ok := strings.Cut(e.Media.CoverUrl, "://"); ok && cover == want {
+			return true
+		}
+	}
+	return false
+}
+
+// trimLocked 把「素材」(asset 为真) 或「可下载」的条目数压回上限以内。
+func (s *store) trimLocked(asset bool) {
+	n, limit := 0, maxEntries
+	if asset {
+		limit = maxAssets
+	}
+	for _, e := range s.entries {
+		if e.Asset == asset {
+			n++
+		}
+	}
+	for ; n > limit; n-- {
 		drop := -1
 		for i := len(s.entries) - 1; i >= 0; i-- {
-			if st := s.entries[i].State; st != "saving" && st != "saved" {
+			if st := s.entries[i].State; s.entries[i].Asset == asset && st != "saving" && st != "saved" {
 				drop = i
 				break
 			}
@@ -221,8 +276,9 @@ func (s *store) update(id string, fn func(*entry)) {
 	}
 }
 
-// clear 清空列表、去重标记与截下的图片, 刷新页面就能重新报出条目; 正在保存的条目保留。
-func (s *store) clear() {
+// clear 清空「素材」(asset 为真) 或「可下载」, 连同各自的去重标记与截下的图片, 刷新页面就能
+// 重新报出条目; 另一个列表与正在保存的条目保留。
+func (s *store) clear(asset bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var keep []*entry
@@ -232,7 +288,7 @@ func (s *store) clear() {
 	var order []string
 	total := 0
 	for _, e := range s.entries {
-		if e.State == "saving" {
+		if e.Asset != asset || e.State == "saving" {
 			keep = append(keep, e)
 			byID[e.Media.Id] = e
 			if c, ok := s.contents[e.Media.Id]; ok {
@@ -246,12 +302,17 @@ func (s *store) clear() {
 		}
 	}
 	s.entries, s.byID, s.contents = keep, byID, contents
+	slices.Reverse(order) // 条目新的在前, previewOrder 先截下的在前
 	s.previews, s.previewOrder, s.previewBytes = previews, order, total
-	s.marks = map[string]bool{}
+	for k := range s.marks {
+		if strings.HasPrefix(k, assetMark) == asset {
+			delete(s.marks, k)
+		}
+	}
 	s.publishLocked(event{Type: "cleared"})
 }
 
-// savePreview 存下资源捕获截下的图片。超过 maxPreviewBytes 的不存; 合计超过 maxPreviewTotal 时
+// savePreview 存下截下的网页图片。超过 maxPreviewBytes 的不存; 合计超过 maxPreviewTotal 时
 // 先丢最早截下的, 那些条目下载时改为从网上取。
 func (s *store) savePreview(id string, data []byte) {
 	if id == "" || len(data) == 0 || len(data) > maxPreviewBytes {
@@ -331,38 +392,4 @@ func (s *store) mark(key string) {
 	s.mu.Lock()
 	s.marks[key] = true
 	s.mu.Unlock()
-}
-
-// enrich 合并评论区数据: 这次没拿到的计数或列表保留上一次的值。返回合并后的结果。
-func (s *store) enrich(externalID string, e sdk.CommentEnrichment) sdk.CommentEnrichment {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cur := s.comments[externalID]
-	if e.CommentCount != nil {
-		cur.CommentCount = e.CommentCount
-	}
-	if e.LikeCount != nil {
-		cur.LikeCount = e.LikeCount
-	}
-	if e.ShareCount != nil {
-		cur.ShareCount = e.ShareCount
-	}
-	if e.FavCount != nil {
-		cur.FavCount = e.FavCount
-	}
-	if e.ReadCount != nil {
-		cur.ReadCount = e.ReadCount
-	}
-	if e.Comments != nil {
-		cur.Comments = e.Comments
-	}
-	s.comments[externalID] = cur
-	return cur
-}
-
-func (s *store) commentsFor(externalID string) (sdk.CommentEnrichment, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, ok := s.comments[externalID]
-	return c, ok
 }

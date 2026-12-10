@@ -42,6 +42,7 @@ type Config struct {
 	UseHeaders    string `json:"use_headers"`    // 空或 default 重放全部请求头, 否则是逗号分隔的名单
 	Segments      int    `json:"segments"`       // 通用下载的分段数
 	TranscodeHEVC bool   `json:"transcode_hevc"` // 下载的视频不是 H.264、VP8、VP9 时转成 H.264
+	Subtitles     bool   `json:"subtitles"`      // 下载 YouTube 与哔哩哔哩视频时一并下载字幕, 默认开
 	// RelaxWebpage 是「可下载」列表上方的「网页宽松」: 打开时通用网页把 2 KB 以上的网页都当作
 	// 可能的正文去提取, 默认关。
 	RelaxWebpage bool `json:"relax_webpage"`
@@ -65,6 +66,7 @@ func defaultConfig() Config {
 		MITMRules:   defaultMITMRules,
 		FilenameLen: defaultFilenameLen,
 		Segments:    defaultSegments,
+		Subtitles:   true,
 	}
 }
 

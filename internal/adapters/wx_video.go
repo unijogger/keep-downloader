@@ -40,7 +40,6 @@ import (
 	"github.com/unijogger/keep-downloader/internal/sdk"
 
 	"github.com/elazarl/goproxy"
-	gonanoid "github.com/matoous/go-nanoid/v2"
 )
 
 // isWxCoverURL 判断一个 finder.video.qq.com URL 是否是**封面/缩略图**而非视频流。
@@ -221,16 +220,24 @@ const jsBridgeHook = `
 // 旧代码曾把 objectNonceId 排在 id 之前, 导致 mediaInfo.ExternalID 被填成 nonce,
 // 评论 enrichment 永远关联不到对应的条目.
 func pickWxExternalID(obj map[string]interface{}) string {
+	if id := wxFeedID(obj); id != "" {
+		return id
+	}
+	if v, ok := obj["objectNonceId"].(string); ok && v != "" {
+		return v
+	}
+	return ""
+}
+
+// wxFeedID 取 feed 的稳定主键 (id 或 objectId), 没有时为空; 不取每次都变的 objectNonceId。
+func wxFeedID(obj map[string]interface{}) string {
 	if v, ok := obj["id"].(string); ok && v != "" {
 		return v
 	}
 	if f, ok := obj["id"].(float64); ok {
 		return strconv.FormatInt(int64(f), 10)
 	}
-	if v, ok := obj["objectId"].(string); ok && v != "" {
-		return v
-	}
-	if v, ok := obj["objectNonceId"].(string); ok && v != "" {
+	if v, ok := obj["objectId"].(string); ok {
 		return v
 	}
 	return ""
@@ -677,9 +684,11 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 		return
 	}
 
-	id, err := gonanoid.New()
-	if err != nil {
-		id = urlSign
+	id := newID(urlSign)
+	// 同一条视频再次渲染时地址里的签名会变, 按地址去重挡不住, 另给出视频自己的主键。
+	contentKey := ""
+	if feedID := wxFeedID(result); feedID != "" {
+		contentKey = "wx-video:" + feedID
 	}
 
 	// Played 留空: 视频在页面渲染时就报出, 推荐流会预载。用户真正播放时视频流经过代理,
@@ -688,6 +697,7 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 		Id:             id,
 		Url:            rawUrl,
 		UrlSign:        urlSign,
+		ContentKey:     contentKey,
 		CoverUrl:       "",
 		Size:           0,
 		Domain:         sdk.GetTopLevelDomain(rawUrl),
@@ -987,8 +997,10 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 		fmt.Printf("【Debug/Keys】 objectDesc keys: %v\n", keys)
 	}
 
-	p.bridge.MarkMedia(urlSign)
-
+	// 页面每次读 media 都上报, 同一地址常常几份同时到达, 只报出一次。
+	if !claim(p.bridge, urlSign) {
+		return
+	}
 	go func(res sdk.MediaInfo) {
 		p.bridge.Send("newResources", res)
 	}(res)

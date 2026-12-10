@@ -280,7 +280,7 @@ func (p *NeteaseMusicPlugin) handleMVURL(body []byte) {
 		return
 	}
 	sign := sdk.Md5(mv.URL)
-	if p.bridge.MediaIsMarked(sign) {
+	if !claim(p.bridge, sign) {
 		return
 	}
 	res := sdk.MediaInfo{
@@ -297,11 +297,11 @@ func (p *NeteaseMusicPlugin) handleMVURL(body []byte) {
 		SourcePlatform: "netease_music",
 		Description:    lang.T("网易云 MV", "NetEase Cloud Music MV"), // /mv/detail 到达后可 enrich 真实标题/歌手
 		ExternalID:     mv.ID,
+		ContentKey:     "netease-mv:" + mv.ID, // 每次播放、换清晰度给的地址都不同
 		CanonicalURL:   "https://music.163.com/mv?id=" + mv.ID,
 		Played:         true,
 		OtherData:      map[string]string{"media_kind": "mv"},
 	}
-	p.bridge.MarkMedia(sign)
 	p.bridge.Send("newResources", res)
 }
 

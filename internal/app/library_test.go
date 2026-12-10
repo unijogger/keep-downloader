@@ -24,30 +24,12 @@ func callWindow(t *testing.T, a *App, method, path, body string) (int, []byte) {
 	return rec.Code, rec.Body.Bytes()
 }
 
-// 「已保存」只列出本程序写的记录, 而且记录的文件还在; 较早保存的记录没写类型, 按扩展名判断。
+// 「已下载」列出下载过、文件也还在的内容, 不管文件在不在现在的下载位置里; 列表只有一个文件,
+// 文件被删掉的项从里面去掉。
 func TestLibrary(t *testing.T) {
 	a := newTestApp(t)
-	dir := a.cfg.get().SaveDir
-	if err := os.MkdirAll(filepath.Join(dir, "b_files"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	older := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	newer := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	write("a.mp4", "video-bytes")
-	write("a.json", `{"title":"视频 A","kind":"video","author":"作者","source":"bilibili","url":"https://example.com/a","duration":61,"saved":"`+older+`","file":"a.mp4"}`)
-	write("b.html", "<html></html>")
-	write("b.json", `{"title":"","saved":"`+newer+`","file":"b.html"}`)
-	write("gone.json", `{"title":"文件被删了","saved":"`+newer+`","file":"gone.mp4"}`)
-	write("settings.json", `{"theme":"dark"}`)
-	write("escape.json", `{"title":"x","saved":"`+newer+`","file":"../a.mp4"}`)
-	write("folder.json", `{"title":"x","saved":"`+newer+`","file":"b_files"}`)
-
+	dir := t.TempDir()
+	drive := filepath.Join(t.TempDir(), "drive")
 	list := func() []savedItem {
 		t.Helper()
 		code, body := callWindow(t, a, http.MethodGet, "/api/library", "")
@@ -60,43 +42,79 @@ func TestLibrary(t *testing.T) {
 		}
 		return v.Items
 	}
-	items := list()
-	if len(items) != 2 {
-		t.Fatalf("items: %+v", items)
-	}
-	b, av := items[0], items[1]
-	if b.ID != "b.json" || b.Kind != "article" || b.Title != "b" || b.Size != int64(len("<html></html>")) {
-		t.Errorf("b: %+v", b)
-	}
-	if av.ID != "a.json" || av.Kind != "video" || av.Title != "视频 A" || av.Author != "作者" || av.Source != "bilibili" ||
-		av.Duration != 61 || av.File != "a.mp4" || av.Saved != time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).UnixMilli() {
-		t.Errorf("a: %+v", av)
-	}
-
-	// 记录改了就重新读。
-	write("a.json", `{"title":"改过的标题","kind":"video","saved":"`+older+`","file":"a.mp4"}`)
-	if items := list(); len(items) != 2 || items[1].Title != "改过的标题" {
-		t.Errorf("after edit: %+v", items)
-	}
-
-	if p, err := a.savedPath("a.json"); err != nil || p != filepath.Join(dir, "a.mp4") {
-		t.Errorf("savedPath: %q %v", p, err)
-	}
-	for _, id := range []string{"../a.json", "a.mp4", "escape.json", "folder.json", "settings.json", "missing.json", ""} {
-		if p, err := a.savedPath(id); err == nil {
-			t.Errorf("savedPath(%q) = %q, want an error", id, p)
+	titles := func() string {
+		var s []string
+		for _, it := range list() {
+			s = append(s, it.Title)
 		}
-	}
-	if code, body := callWindow(t, a, http.MethodPost, "/api/library/open", `{"id":"gone.json"}`); code != http.StatusBadRequest || !strings.Contains(string(body), "不在原来的位置") {
-		t.Errorf("open a deleted file: %d %s", code, body)
-	}
-
-	// 存储位置还不存在时是空列表, 不是错误。
-	if err := a.cfg.update(func(c *Config) { c.SaveDir = filepath.Join(dir, "not-yet") }); err != nil {
-		t.Fatal(err)
+		return strings.Join(s, " ")
 	}
 	if items := list(); items == nil || len(items) != 0 {
-		t.Errorf("missing folder: %+v", items)
+		t.Errorf("nothing downloaded yet: %+v", items)
+	}
+
+	add := func(path string, m sdk.MediaInfo) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("content"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.library.add(path, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	video := filepath.Join(dir, "a.mp4")
+	add(video, sdk.MediaInfo{Title: "旧标题", Classify: "video"})
+	add(filepath.Join(drive, "b.html"), sdk.MediaInfo{Classify: "article"})
+	add(filepath.Join(dir, "c.pdf"), sdk.MediaInfo{Title: "C", Suffix: ".pdf"})
+	// 同一个文件再存一次: 仍是一项, 用新的。
+	add(video, sdk.MediaInfo{Title: "A", Classify: "video", Author: "作者", SourcePlatform: "bilibili", CanonicalURL: "https://example.com/a", Duration: 61})
+	if got := titles(); got != "A C b" {
+		t.Errorf("listed %q", got)
+	}
+	it := list()[0]
+	if it.Kind != "video" || it.Author != "作者" || it.Source != "bilibili" || it.URL != "https://example.com/a" || it.Duration != 61 ||
+		it.File != "a.mp4" || it.Size != 7 || it.Saved == 0 || list()[1].Kind != "document" {
+		t.Errorf("a: %+v", it)
+	}
+
+	// 重新打开程序后照旧列出。
+	a.library = newLibrary(a.library.file)
+	if got := titles(); got != "A C b" {
+		t.Errorf("after restart %q", got)
+	}
+	if p, err := a.library.path(it.ID); err != nil || p != video {
+		t.Errorf("path: %q %v", p, err)
+	}
+	for _, id := range []string{"", "missing", "../config.json", video} {
+		if p, err := a.library.path(id); err == nil {
+			t.Errorf("path(%q) = %q, want an error", id, p)
+		}
+	}
+
+	// 删掉的文件从列表里去掉; 整个文件夹都不在时 (移动硬盘没接上) 只是不列出, 回来后照旧。
+	if err := os.Remove(video); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := callWindow(t, a, http.MethodPost, "/api/library/open", `{"id":"`+it.ID+`"}`); code != http.StatusBadRequest || !strings.Contains(string(body), "不在原来的位置") {
+		t.Errorf("open a deleted file: %d %s", code, body)
+	}
+	if err := os.Rename(drive, drive+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(); got != "C" {
+		t.Errorf("after deleting: %q", got)
+	}
+	if b, _ := os.ReadFile(a.library.file); strings.Contains(string(b), "a.mp4") || !strings.Contains(string(b), "b.html") {
+		t.Errorf("list file: %s", b)
+	}
+	if err := os.Rename(drive+"-away", drive); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(); got != "C b" {
+		t.Errorf("drive back: %q", got)
 	}
 }
 
@@ -188,12 +206,12 @@ func TestSaveMany(t *testing.T) {
 	}
 	mu.Unlock()
 
-	items, err := a.library.list(a.cfg.get().SaveDir)
+	items, err := a.library.list()
 	if err != nil || len(items) != len(ids)-1 {
 		t.Fatalf("library after saving: %v %+v", err, items)
 	}
 	for _, it := range items {
-		if it.Kind != "video" || !strings.HasPrefix(it.Title, "视频 v") {
+		if it.Kind != "video" || !strings.HasPrefix(it.Title, "视频 v") || it.Size != int64(len(video)) {
 			t.Errorf("library item %+v", it)
 		}
 	}

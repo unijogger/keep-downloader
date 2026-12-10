@@ -278,9 +278,9 @@ func (p *ZhihuPlugin) handleDoc(body []byte, kind, targetID string) {
 }
 
 func (p *ZhihuPlugin) emit(c *zhihuContent) {
-	// 按 类型+id 去重(一条回答/文章只发一次, 经 MarkMedia 标记)。
+	// 按 类型+id 去重(一条回答/文章只发一次, 经 claim 标记)。
 	sign := sdk.Md5("zhihu-" + c.Kind + ":" + c.ID)
-	if p.bridge.MediaIsMarked(sign) {
+	if !claim(p.bridge, sign) {
 		return
 	}
 
@@ -332,6 +332,5 @@ func (p *ZhihuPlugin) emit(c *zhihuContent) {
 	if p.bridge.SaveContent != nil {
 		p.bridge.SaveContent(res.Id, []byte(buildZhihuHTML(c)))
 	}
-	p.bridge.MarkMedia(sign)
 	p.bridge.Send("newResources", res)
 }

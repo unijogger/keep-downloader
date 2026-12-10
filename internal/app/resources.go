@@ -1,15 +1,13 @@
 package app
 
-// resources.go —— 其它资源: 打开「资源捕获」后, 列出网页里没有专门适配器认领的图片、视频、音频、
-// m3u8 播放列表与文档 (PDF、Word、Excel、PowerPoint)。
-//
-// 资源捕获是「可下载」列表上方的临时开关: 只存在内存里, 默认关, 重启程序后复位, 因为开着时
-// 一个网页就能多出几十个条目。
+// resources.go —— 其它资源: 列出网页里没有专门适配器认领的文件。图片列在「素材」里; 视频、音频、
+// m3u8 播放列表与文档 (PDF、Word、Excel、PowerPoint) 列在「可下载」里。
 //
 // 判断一个响应要不要列出:
-//  1. 开关开着, 是 GET 请求, 状态是 200 或 206。
+//  1. 是 GET 请求, 状态是 200 或 206。
 //  2. 专门适配器认领的请求 (它们的 Matches) 不看, 由各自的适配器处理; 适配器已经报出的地址
-//     (同一个去重标记) 不再列出。广告与追踪域名不看 (adBlocked)。
+//     (同一个去重标记) 不再列出。有适配器报出音视频的网站 (mediaSites), 音视频一律不看。
+//     广告与追踪域名不看 (adBlocked)。
 //  3. 按 Content-Type 分类 (resourceTypes)。网页不看, 交给通用网页; 认不出的类型不看;
 //     application/octet-stream 按地址里的扩展名认。流媒体的分段 (.ts、.m4s) 不单独列出,
 //     列出的是它们的 m3u8 播放列表。
@@ -17,15 +15,21 @@ package app
 //     读出的图片存进 store, 列表用它做缩略图, 下载时直接写出, 不再访问源站。
 //     视频、音频与其余类型绝不读正文, 只记下地址和请求头, 下载时由通用下载器重放。
 //  5. 同一地址只列出一次, 清空列表后重新列出。
+//  6. 本程序的窗口显示条目的封面时, 请求也经过系统代理; 这些图片不是用户在看的网页里的, 不列出。
 //
 // 和通用网页一样只在独立程序里注册, 不放进插件包。
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"mime"
 	"net"
 	"net/http"
@@ -157,17 +161,24 @@ func classifyResource(contentType, urlPath string) (resourceType, bool) {
 	return t, true
 }
 
-type resourcePlugin struct {
-	bridge   *sdk.Bridge
-	on       func() bool                  // 资源捕获开着
-	claimed  func(host, path string) bool // 由专门适配器认领的请求; nil 表示没有
-	previews *store                       // 截下的图片存在这里
-	client   func() *http.Client          // 保存 m3u8 时重新取播放列表
-	mu       sync.Mutex                   // 去重的检查与标记一起做, 同一地址的并发响应只列出一次
+// mediaSites 是由专门适配器报出音视频的网站, 连同它们的媒体 CDN。播放时浏览器用的地址常与适配器
+// 报出的不同 (换了 CDN 节点或编码), 按地址去重挡不住, 所以这些网站的音视频都不在这里列出。
+// 新增会报出音视频的适配器时把它的网站加进来。
+var mediaSites = []string{
+	"channels.weixin.qq.com", "video.qq.com", "douyin.com", "douyinvod.com", "bilibili.com", "bilivideo.com",
+	"xiaohongshu.com", "xhscdn.com", "youtube.com", "googlevideo.com", "music.163.com", "music.126.net", "vod.126.net",
 }
 
-func newResourcePlugin(on func() bool, claimed func(host, path string) bool, previews *store, client func() *http.Client) *resourcePlugin {
-	return &resourcePlugin{on: on, claimed: claimed, previews: previews, client: client}
+type resourcePlugin struct {
+	bridge  *sdk.Bridge
+	claimed func(host, path string) bool // 由专门适配器认领的请求; nil 表示没有
+	store   *store                       // 截下的图片存在这里
+	client  func() *http.Client          // 保存 m3u8 时重新取播放列表
+	mu      sync.Mutex                   // 去重的检查与标记一起做, 同一地址的并发响应只列出一次
+}
+
+func newResourcePlugin(claimed func(host, path string) bool, s *store, client func() *http.Client) *resourcePlugin {
+	return &resourcePlugin{claimed: claimed, store: s, client: client}
 }
 
 func (p *resourcePlugin) Name() string            { return resourcesName }
@@ -175,9 +186,8 @@ func (p *resourcePlugin) Title() string           { return lang.T("其它资源"
 func (p *resourcePlugin) Category() sdk.Category  { return sdk.CategoryGeneric }
 func (p *resourcePlugin) SetBridge(b *sdk.Bridge) { p.bridge = b }
 
-// Matches 在资源捕获关着时什么都不选, 代理不必为它调用 OnResponse。
 func (p *resourcePlugin) Matches(host, path string) bool {
-	return p.on != nil && p.on() && !adBlocked(host, path) && (p.claimed == nil || !p.claimed(host, path))
+	return !adBlocked(host, path) && (p.claimed == nil || !p.claimed(host, path))
 }
 
 func (p *resourcePlugin) OnRequest(*http.Request, *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -186,9 +196,6 @@ func (p *resourcePlugin) OnRequest(*http.Request, *goproxy.ProxyCtx) (*http.Requ
 
 // OnResponse 列出一个资源。不接管响应: 浏览器收到的内容不变。
 func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *http.Response {
-	if p.on == nil || !p.on() {
-		return nil
-	}
 	r := resp.Request
 	if r == nil || r.Method != http.MethodGet || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent) {
 		return nil
@@ -202,15 +209,28 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 	if rawURL == "" || err != nil {
 		return nil
 	}
+	isImage := t.classify == "image"
+	page := pageHost(r)
+	if (t.classify == "video" || t.classify == "audio") && (onSite(u.Hostname(), mediaSites) || onSite(page, mediaSites)) {
+		return nil
+	}
 	size := resourceSize(resp)
-	if t.classify == "image" && size >= 0 && size < minResourceImage {
+	if isImage && size >= 0 && size < minResourceImage {
+		return nil
+	}
+	// 窗口里的封面不带来源页。
+	if isImage && page == "" && p.store != nil && p.store.isCover(rawURL) {
 		return nil
 	}
 	sign := sdk.Md5(rawURL)
+	key := sign
+	if isImage {
+		key = assetMark + sign
+	}
 	p.mu.Lock()
-	seen := p.bridge.MediaIsMarked(sign)
+	seen := p.bridge.MediaIsMarked(sign) || p.bridge.MediaIsMarked(key)
 	if !seen {
-		p.bridge.MarkMedia(sign)
+		p.bridge.MarkMedia(key)
 	}
 	p.mu.Unlock()
 	if seen {
@@ -218,16 +238,16 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 	}
 
 	// 只有完整的、没有压缩的图片才读出正文; 视频、音频与其余类型不读。
-	var image []byte
+	var picture []byte
 	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
-	if t.classify == "image" && resp.StatusCode == http.StatusOK && (enc == "" || enc == "identity") {
+	if isImage && resp.StatusCode == http.StatusOK && (enc == "" || enc == "identity") {
 		raw, complete := readUpTo(resp.Body, maxPreviewBytes)
 		resp.Body = restoreReadBody(raw, resp.Body, complete)
 		if complete {
 			if len(raw) < minResourceImage {
 				return nil
 			}
-			image, size = raw, int64(len(raw))
+			picture, size = raw, int64(len(raw))
 		}
 	}
 
@@ -246,7 +266,7 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 		Id:          id,
 		Url:         rawURL,
 		UrlSign:     sign,
-		Domain:      siteOf(u.Hostname()),
+		Domain:      siteOf(firstNonEmpty(page, u.Hostname())),
 		Classify:    t.classify,
 		Suffix:      t.suffix,
 		ContentType: resp.Header.Get("Content-Type"),
@@ -257,21 +277,71 @@ func (p *resourcePlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 	if size > 0 {
 		m.Size = float64(size)
 	}
-	if image != nil && p.previews != nil {
-		p.previews.savePreview(id, image)
+	if picture != nil {
+		m.Width, m.Height = imageSize(picture)
+		if p.store != nil {
+			p.store.savePreview(id, picture)
+		}
 	}
 	p.bridge.Send("newResources", m)
 	return nil
 }
 
+// pageHost 是加载这个资源的网页的域名, 取自 Referer 或 Origin; 不知道时为空。
+// 直接打开的文件没有所在的网页, 它的 Referer 是上一个网页。
+func pageHost(r *http.Request) string {
+	if sdk.IsNavigation(r) {
+		return ""
+	}
+	for _, name := range []string{"Referer", "Origin"} {
+		if u, err := url.Parse(r.Header.Get(name)); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return ""
+}
+
+// imageSize 读出图片的宽高, 认不出时为 0。标准库不认识 WebP、AVIF 与 HEIC, 从文件头里取。
+func imageSize(b []byte) (w, h int) {
+	if c, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil {
+		return c.Width, c.Height
+	}
+	if len(b) >= 30 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
+		le := binary.LittleEndian
+		switch string(b[12:16]) {
+		case "VP8X":
+			return int(le.Uint32(b[24:])&0xffffff) + 1, int(le.Uint32(b[26:])>>8) + 1
+		case "VP8L":
+			n := le.Uint32(b[21:])
+			return int(n&0x3fff) + 1, int(n>>14&0x3fff) + 1
+		case "VP8 ":
+			return int(le.Uint16(b[26:]) & 0x3fff), int(le.Uint16(b[28:]) & 0x3fff)
+		}
+		return 0, 0
+	}
+	if len(b) >= 12 && string(b[4:8]) == "ftyp" {
+		// ispe 是图像的宽高。一个文件里可能有几个 (分块、缩略图), 取最大的。
+		head := b[:min(len(b), 64<<10)]
+		for {
+			i := bytes.Index(head, []byte("ispe"))
+			if i < 0 || len(head) < i+16 {
+				break
+			}
+			iw, ih := int(binary.BigEndian.Uint32(head[i+8:])), int(binary.BigEndian.Uint32(head[i+12:]))
+			if iw <= 1<<16 && ih <= 1<<16 && iw*ih > w*h {
+				w, h = iw, ih
+			}
+			head = head[i+16:]
+		}
+	}
+	return w, h
+}
+
 // resourcePlayed 判断资源报出时算不算看过: 浏览器直接打开的文件 (主文档) 与媒体元素正在拉取的
 // 视频、音频算; 页面自己加载的图片, 脚本取来的播放列表与文档不算, 它们可能只是预载。
 func resourcePlayed(r *http.Request) bool {
-	switch r.Header.Get("Sec-Fetch-Dest") {
-	case "document", "video", "audio":
-		return true
-	}
-	return false
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	return dest == "video" || dest == "audio" || sdk.IsNavigation(r)
 }
 
 // resourceSize 是资源的完整大小: 206 取 Content-Range 里的总长, 其余取 Content-Length; 不知道时为 -1。
@@ -297,8 +367,8 @@ func resourceSize(resp *http.Response) int64 {
 // Fetch 保存其它资源: 截下了正文的图片直接写出, 不再访问源站, 避开防盗链与登录限制;
 // m3u8 播放列表重新取一次, 把其中的地址改成完整地址后存下。其余交给通用下载器。
 func (p *resourcePlugin) Fetch(ctx context.Context, m sdk.MediaInfo, dir, fileName string, _ func(string)) (string, bool, error) {
-	if m.Classify == "image" && p.previews != nil {
-		if data, ok := p.previews.preview(m.Id); ok {
+	if m.Classify == "image" && p.store != nil {
+		if data, ok := p.store.preview(m.Id); ok {
 			dst := uniquePath(filepath.Join(dir, fileName))
 			if err := os.WriteFile(dst, data, 0o644); err != nil {
 				_ = os.Remove(dst)

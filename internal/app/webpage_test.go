@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"io"
 	"log"
 	"net"
@@ -13,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +165,10 @@ func TestWebpageSkips(t *testing.T) {
 	if p.Matches("www.google.com", "/search") || p.Matches("www.baidu.com", "/s") {
 		t.Error("search result pages should be skipped")
 	}
+	// LinkedIn 的适配器只管个人主页, 文章当作普通网页。
+	if !p.Matches("www.linkedin.com", "/pulse/some-article") || p.Matches("www.linkedin.com", "/in/example/") || p.Matches("www.linkedin.com", "/feed/") {
+		t.Error("only LinkedIn articles should be handled as ordinary pages")
+	}
 	for _, host := range []string{"news.qq.com", "www.example.com", "chat.example.ai"} {
 		if !p.Matches(host, "/") {
 			t.Errorf("%s should be handled", host)
@@ -271,13 +273,8 @@ func TestWebpageThroughProxy(t *testing.T) {
 	if !strings.Contains(string(b), "<h1>在京都住了一个月</h1>") || strings.Contains(string(b), "版权所有") {
 		t.Error("saved page is not the extracted article")
 	}
-	var md struct {
-		Kind   string `json:"kind"`
-		Source string `json:"source"`
-	}
-	raw, _ := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(filepath.Base(saved), ".html")+".json"))
-	if json.Unmarshal(raw, &md) != nil || md.Kind != "article" || md.Source != "127.0.0.1" {
-		t.Errorf("metadata: %s", raw)
+	if it := onlySaved(t, a); it.Kind != "article" || it.Source != "127.0.0.1" {
+		t.Errorf("downloaded: %+v", it)
 	}
 }
 

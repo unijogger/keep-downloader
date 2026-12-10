@@ -236,6 +236,19 @@ func ytDlpBaseArgs(outDir, baseName string) []string {
 	}
 }
 
+// subtitleArgs 是一并下载 langs 这些语言的字幕的参数; 设置里关掉字幕时为空。
+// 字幕存为 .srt, 认得它的播放器最多: 平台直接给 srt 时用它, 否则有 ffmpeg 就转成 srt。
+func subtitleArgs(langs string, ffmpeg bool) []string {
+	if !wantSubtitles() {
+		return nil
+	}
+	args := []string{"--write-subs", "--write-auto-subs", "--sub-langs", langs, "--sub-format", "srt/best"}
+	if ffmpeg {
+		args = append(args, "--convert-subs", "srt")
+	}
+	return args
+}
+
 // errYtdlpTimeout 表示 yt-dlp 超过 ytDlpTimeout 还没结束。
 var errYtdlpTimeout error = ytdlpTimeout{}
 
@@ -274,7 +287,7 @@ func outputPath(stdout, outDir, baseName string) (string, error) {
 }
 
 // DownloadYouTube 用 yt-dlp 把 videoURL 下载为 outDir/baseName.mp4, 并尽量带上平台字幕
-// (落在同一目录, 名为 baseName.<语言>.vtt)。走上游代理与登录 cookie。
+// (落在同一目录, 名为 baseName.<语言>.srt)。走上游代理与登录 cookie。
 func DownloadYouTube(ctx context.Context, videoURL, outDir, baseName string, progress func(string)) (string, error) {
 	if strings.TrimSpace(videoURL) == "" {
 		return "", errors.New(lang.T("没有视频地址", "no video address"))
@@ -287,29 +300,29 @@ func DownloadYouTube(ctx context.Context, videoURL, outDir, baseName string, pro
 	if up := upstreamProxy(); up != "" {
 		args = append(args, "--proxy", up)
 	}
-	if dir := ffmpegDir(); dir != "" {
-		args = append(args, "--ffmpeg-location", dir)
+	ffmpeg := ffmpegDir()
+	if ffmpeg != "" {
+		args = append(args, "--ffmpeg-location", ffmpeg)
 	}
 	args = append(args, jsRuntimeArgs()...)
 	cargs, cleanup := cookiesArgs("youtube")
 	defer cleanup()
 	args = append(args, cargs...)
 
-	// 字幕每个视频最多取两条: zh-Hans 与原生语言轨。字幕接口对共享出口 IP 的配额很低,
+	// 字幕每个视频最多取两条: 原生语言轨与 zh-Hans。原生语言轨在前: 被限流的多是机器翻译出的
+	// zh-Hans, yt-dlp 停在它那里时, 已经存下的原生语言轨还在。字幕接口对共享出口 IP 的配额很低,
 	// 多取会让 IP 被限流很久; 翻译轨的跳过参数对自动字幕不起作用, 所以不能列太多语言。
-	subs := []string{
-		"--write-subs", "--write-auto-subs",
-		"--sub-langs", "zh-Hans,.*-orig",
-		"--sleep-subtitles", "1",
-		"--extractor-args", "youtube:skip=translated_subs",
+	subs := subtitleArgs(".*-orig,zh-Hans", ffmpeg != "")
+	if subs != nil {
+		subs = append(subs, "--sleep-subtitles", "1", "--extractor-args", "youtube:skip=translated_subs")
 	}
 	if progress != nil {
 		progress(lang.T("yt-dlp 下载中", "yt-dlp downloading"))
 	}
 	logf("yt-dlp(youtube): start url=%s proxy=%v cookies=%v", videoURL, upstreamProxy() != "", cargs != nil)
 	stdout, stderr, err := runYtDlp(ctx, bin, append(append(append([]string{}, args...), subs...), videoURL))
-	// 字幕下载失败 (常见是限流) 不应连累视频本身: 不带字幕再试一次。
-	if err != nil && strings.Contains(stderr, "Unable to download video subtitles") {
+	// 字幕下载 (常见是限流) 或转换失败不应连累视频本身: 不带字幕再试一次。
+	if err != nil && subs != nil && (strings.Contains(stderr, "Unable to download video subtitles") || strings.Contains(stderr, "Preprocessing:")) {
 		logf("yt-dlp(youtube): subtitles failed (%s), retrying without", youtubeErrHint(stderr))
 		stdout, stderr, err = runYtDlp(ctx, bin, append(append([]string{}, args...), videoURL))
 	}
@@ -323,7 +336,7 @@ func DownloadYouTube(ctx context.Context, videoURL, outDir, baseName string, pro
 }
 
 // DownloadBilibili 用 yt-dlp 把 videoURL (视频页地址) 下载为 outDir/baseName.mp4, 并尽量带上
-// 字幕 (baseName.<语言>.json)。国内直连, 不走上游代理; 有登录 cookie 才能下 480P 以上。
+// 字幕 (baseName.<语言>.srt)。国内直连, 不走上游代理; 有登录 cookie 才能下 480P 以上。
 func DownloadBilibili(ctx context.Context, videoURL, outDir, baseName string, progress func(string)) (string, error) {
 	if strings.TrimSpace(videoURL) == "" {
 		return "", errors.New(lang.T("没有视频地址", "no video address"))
@@ -333,11 +346,12 @@ func DownloadBilibili(ctx context.Context, videoURL, outDir, baseName string, pr
 		return "", err
 	}
 	args := ytDlpBaseArgs(outDir, baseName)
-	// 字幕接口要登录 cookie, 拿不到就没有字幕; 弹幕轨不匹配这些语言, 自然排除。
-	args = append(args, "--write-subs", "--write-auto-subs", "--sub-langs", "zh.*,ai-zh,en.*")
-	if dir := ffmpegDir(); dir != "" {
-		args = append(args, "--ffmpeg-location", dir)
+	ffmpeg := ffmpegDir()
+	if ffmpeg != "" {
+		args = append(args, "--ffmpeg-location", ffmpeg)
 	}
+	// 字幕接口要登录 cookie, 拿不到就没有字幕; 弹幕轨不匹配这些语言, 自然排除。
+	args = append(args, subtitleArgs("zh.*,ai-zh,en.*", ffmpeg != "")...)
 	cargs, cleanup := cookiesArgs("bilibili")
 	defer cleanup()
 	args = append(args, cargs...)

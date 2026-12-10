@@ -244,7 +244,7 @@ func (p *DouyinPlugin) emit(m *douyinMeta, streamURL string, reqHeader http.Head
 		return
 	}
 	sign := sdk.Md5("douyin:" + m.AwemeID) // 按 aweme 去重: 同视频多段/多档流只发一次
-	if p.bridge.MediaIsMarked(sign) {
+	if !claim(p.bridge, sign) {
 		return
 	}
 	other := map[string]string{}
@@ -300,7 +300,6 @@ func (p *DouyinPlugin) emit(m *douyinMeta, streamURL string, reqHeader http.Head
 		Played:         true, // 流过代理 = 用户已播放
 		OtherData:      other,
 	}
-	p.bridge.MarkMedia(sign)
 	p.bridge.Send("newResources", res)
 }
 

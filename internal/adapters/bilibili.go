@@ -496,7 +496,7 @@ func (p *BilibiliPlugin) emit(m *bilibiliMeta, streamURL string, reqHeader http.
 		return
 	}
 	sign := sdk.Md5("bilibili:" + m.Bvid) // 按 bvid 去重：多分 P/视频音频分轨流只发一次
-	if p.bridge.MediaIsMarked(sign) {
+	if !claim(p.bridge, sign) {
 		p.logf("[bilibili] video=%s %q 已列出过(去重)→ 跳过。清空列表后重播可再列出", m.Bvid, m.Title)
 		return
 	}
@@ -549,6 +549,5 @@ func (p *BilibiliPlugin) emit(m *bilibiliMeta, streamURL string, reqHeader http.
 		Played:         true, // 流过代理 = 用户已播放
 		OtherData:      other,
 	}
-	p.bridge.MarkMedia(sign)
 	p.bridge.Send("newResources", res)
 }

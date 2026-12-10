@@ -83,9 +83,6 @@ type App struct {
 	wechatNote   *wechatNote     // 检查微信配置后侧栏的说明, 用户关掉或程序退出前一直在
 
 	mitm atomic.Pointer[mitmRules] // 解密规则, 改了设置立即换掉
-
-	// resourceCapture 是「资源捕获」: 只在内存里, 默认关, 重启后复位。
-	resourceCapture atomic.Bool
 }
 
 // ErrAlreadyRunning 表示本程序已经有一个在运行, 占着代理端口。
@@ -147,7 +144,7 @@ func New(opt Options) (*App, error) {
 		stop:      stop,
 		jobs:      map[string]context.CancelFunc{},
 		saves:     newSaveQueue(maxSaves),
-		library:   newLibrary(),
+		library:   newLibrary(filepath.Join(dataDir, libraryFile)),
 
 		wechatUsers: wxlite.UsersDir(),
 	}
@@ -165,12 +162,13 @@ func New(opt Options) (*App, error) {
 		UserAgent:     func() string { return a.cfg.get().UserAgent },
 		UseHeaders:    func() string { return a.cfg.get().UseHeaders },
 		Segments:      func() int { return a.cfg.get().Segments },
+		Subtitles:     func() bool { return a.cfg.get().Subtitles },
 		Logf:          log.Printf,
 	})
 	// 专门的适配器在前, 通用网页与其它资源在最后: 代理按这个先后调用, 专门的适配器接管了的就不再往下走。
 	web := newWebpagePlugin()
 	web.relax = func() bool { return a.cfg.get().RelaxWebpage }
-	resources := newResourcePlugin(a.resourceCapture.Load, a.claimedBySpecific, a.store, a.downloadClient)
+	resources := newResourcePlugin(a.claimedBySpecific, a.store, a.downloadClient)
 	for _, p := range append(adapters.All(), web, resources) {
 		p.SetBridge(a.bridge(p.Name()))
 		a.adapters = append(a.adapters, p)
@@ -359,16 +357,17 @@ func (a *App) downloadClient() *http.Client {
 // bridge 为一个适配器提供外壳能力。
 func (a *App) bridge(adapter string) *sdk.Bridge {
 	return &sdk.Bridge{
-		GetVersion:      func() string { return a.version },
-		GetResType:      func(string) (bool, bool) { return true, true },
-		TypeSuffix:      typeSuffix,
-		MediaIsMarked:   a.store.marked,
-		MarkMedia:       a.store.mark,
-		GetConfig:       func(string) interface{} { return nil },
-		Send:            func(t string, data interface{}) { a.onSend(adapter, t, data) },
-		SaveContent:     a.store.saveContent,
-		GetContent:      a.store.getContent,
-		EnrichBySession: a.onEnrich,
+		GetVersion:    func() string { return a.version },
+		GetResType:    func(string) (bool, bool) { return true, true },
+		TypeSuffix:    typeSuffix,
+		MediaIsMarked: a.store.marked,
+		MarkMedia:     a.store.mark,
+		GetConfig:     func(string) interface{} { return nil },
+		Send:          func(t string, data interface{}) { a.onSend(adapter, t, data) },
+		SaveContent:   a.store.saveContent,
+		GetContent:    a.store.getContent,
+		// 独立程序只保存内容本身, 不保存评论与计数。
+		EnrichBySession: func(string, sdk.CommentEnrichment) {},
 		SaveYouTubeCookies: func(c string) {
 			fetch.SaveCookies("youtube", c)
 		},
@@ -417,21 +416,6 @@ func (a *App) onSend(adapter, t string, data interface{}) {
 		case map[string]interface{}:
 			s, _ := v["Url"].(string)
 			a.store.markPlayed(s)
-		}
-	}
-}
-
-// onEnrich 记下评论区数据; 对应的条目已经保存过的, 重写它旁边的 .json。
-func (a *App) onEnrich(externalID string, e sdk.CommentEnrichment) {
-	if externalID == "" {
-		return
-	}
-	a.store.enrich(externalID, e)
-	for _, en := range a.store.list() {
-		if en.Media.ExternalID == externalID && en.State == "saved" && en.Path != "" {
-			if err := a.writeMetadata(en.Path, en.Media); err != nil {
-				log.Printf("update metadata for %s: %v", en.Path, err)
-			}
 		}
 	}
 }

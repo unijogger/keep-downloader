@@ -46,7 +46,7 @@ func newTestApp(t *testing.T, plugins ...sdk.Plugin) *App {
 	a := &App{
 		version: "1.0.0", dataDir: dir, addr: "127.0.0.1:8866", cfg: cfg, store: newStore(), ca: ca,
 		ctx: ctx, stop: stop, jobs: map[string]context.CancelFunc{}, adapters: plugins,
-		saves: newSaveQueue(maxSaves), library: newLibrary(),
+		saves: newSaveQueue(maxSaves), library: newLibrary(filepath.Join(dir, libraryFile)),
 	}
 	a.sysProxy = newSysProxy(dir, a.addr)
 	return a
@@ -109,6 +109,8 @@ func TestSaveLinkedInProfile(t *testing.T) {
 	adapter.SetBridge(a.bridge(adapter.Name()))
 	req := httptest.NewRequest(http.MethodGet, "https://cn.linkedin.com:443/in/example/?trk=sample", nil)
 	req.Header.Set("Accept-Encoding", "br")
+	req.Header.Set("Sec-Fetch-Dest", "empty") // 经 Service Worker 转发的主页
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
 	adapter.OnRequest(req, nil)
 	if req.Header.Get("Accept-Encoding") != "gzip" {
 		t.Fatal("profile navigation did not request supported compression")
@@ -291,8 +293,21 @@ func TestStore(t *testing.T) {
 	defer s.unsubscribe(ch)
 	s.add(sdk.MediaInfo{Id: "a", Url: "https://finder.video.qq.com/x?encfilekey=KEY1&token=t"}, false)
 	s.add(sdk.MediaInfo{Id: "a"}, false) // 重复的 Id 不再加入
+	// 同一条视频换了签名地址: 仍是一条, 播放按新地址认。
+	s.add(sdk.MediaInfo{Id: "c", ContentKey: "v", Url: "https://finder.video.qq.com/x?encfilekey=OLD"}, false)
+	s.add(sdk.MediaInfo{Id: "c2", ContentKey: "v", Url: "https://finder.video.qq.com/x?encfilekey=NEW"}, false)
+	s.markPlayed("https://finder.video.qq.com/x?encfilekey=NEW&t=1")
+	if e, _ := s.get("c"); !e.Played || len(s.list()) != 2 {
+		t.Errorf("refreshed entry: %+v, %d listed", e, len(s.list()))
+	}
+	s.update("c", func(e *entry) { e.State = "saving" })
+	s.add(sdk.MediaInfo{Id: "c3", ContentKey: "v", Url: "https://finder.video.qq.com/x?encfilekey=THIRD"}, false)
+	if e, _ := s.get("c"); !strings.Contains(e.Media.Url, "NEW") {
+		t.Error("address replaced while downloading")
+	}
+	s.update("c", func(e *entry) { e.State = "" })
 	s.add(sdk.MediaInfo{Id: "b", UrlSign: "SIGN"}, false)
-	if got := len(s.list()); got != 2 {
+	if got := len(s.list()); got != 3 {
 		t.Fatalf("len = %d", got)
 	}
 	s.markPlayed("https://finder.video.qq.com/x?encfilekey=KEY1&other=1")
@@ -304,7 +319,7 @@ func TestStore(t *testing.T) {
 	}
 	s.mark("k")
 	s.update("b", func(e *entry) { e.State = "saving" })
-	s.clear()
+	s.clear(false)
 	if l := s.list(); len(l) != 1 || l[0].Media.Id != "b" {
 		t.Errorf("clear kept %+v", l)
 	}
@@ -327,6 +342,32 @@ func waitSaved(t *testing.T, a *App, id string) entry {
 	}
 	t.Fatal("save did not finish")
 	return entry{}
+}
+
+// onlySaved 是「已下载」里唯一的一项。
+func onlySaved(t *testing.T, a *App) savedItem {
+	t.Helper()
+	items, err := a.library.list()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("downloaded: %+v %v", items, err)
+	}
+	return items[0]
+}
+
+// onlyFiles 检查下载位置里只有 want 这些, 没有用户没要的文件。
+func onlyFiles(t *testing.T, a *App, want ...string) {
+	t.Helper()
+	ents, err := os.ReadDir(a.cfg.get().SaveDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range ents {
+		got = append(got, e.Name())
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("download folder has %q, want %q", got, want)
+	}
 }
 
 func TestSaveArticleLocalizesImages(t *testing.T) {
@@ -357,7 +398,6 @@ func TestSaveArticleLocalizesImages(t *testing.T) {
 		Title: "标题: 测试/文章", Author: "作者", SourcePlatform: "wechat", ExternalID: "ext1"}
 	a.store.add(m, true)
 	a.store.saveContent("art", []byte(page))
-	a.store.enrich("ext1", sdk.CommentEnrichment{Comments: []map[string]interface{}{{"content": "好文"}}})
 
 	if err := a.startSave("art"); err != nil {
 		t.Fatal(err)
@@ -389,14 +429,12 @@ func TestSaveArticleLocalizesImages(t *testing.T) {
 			t.Errorf("referer %q", r)
 		}
 	}
-	var md metadata
-	b, err := os.ReadFile(strings.TrimSuffix(e.Path, ".html") + ".json")
-	if err != nil || json.Unmarshal(b, &md) != nil {
-		t.Fatalf("metadata: %v", err)
+	// 大小连图片一起算。
+	want := int64(len(out) + 2*len(png))
+	if it := onlySaved(t, a); it.Title != "标题: 测试/文章" || it.Author != "作者" || it.Path != e.Path || it.Size != want {
+		t.Errorf("downloaded %+v, want size %d", it, want)
 	}
-	if md.Title != "标题: 测试/文章" || md.Author != "作者" || len(md.Comments) != 1 || md.File != filepath.Base(e.Path) {
-		t.Errorf("metadata %+v", md)
-	}
+	onlyFiles(t, a, "标题 测试 文章.html", "标题 测试 文章_files")
 }
 
 func TestSaveMediaWithGenericDownloader(t *testing.T) {
@@ -409,10 +447,9 @@ func TestSaveMediaWithGenericDownloader(t *testing.T) {
 	defer src.Close()
 
 	a := newTestApp(t)
-	headers, _ := json.Marshal(map[string][]string{"X-Token": {"abc"}, "Accept-Encoding": {"gzip"}})
+	headers, _ := json.Marshal(map[string][]string{"X-Token": {"secret-token"}, "Accept-Encoding": {"gzip"}})
 	a.store.add(sdk.MediaInfo{Id: "v", Url: src.URL + "/v.mp4", Classify: "video", Suffix: ".mp4",
-		Description: "第一行标题\n第二行", OtherData: map[string]string{sdk.OtherKeyHeaders: string(headers),
-			"lyrics": "第一句", "chapters": `[{"time_sec":3,"title":"开头"}]`, "mentioned": "甲#乙"}}, true)
+		Description: "第一行标题\n第二行", OtherData: map[string]string{sdk.OtherKeyHeaders: string(headers)}}, true)
 	if err := a.startSave("v"); err != nil {
 		t.Fatal(err)
 	}
@@ -426,28 +463,19 @@ func TestSaveMediaWithGenericDownloader(t *testing.T) {
 	if got, _ := os.ReadFile(e.Path); !bytes.Equal(got, video) {
 		t.Error("content differs")
 	}
-	if gotHeader != "abc" {
+	if gotHeader != "secret-token" {
 		t.Errorf("replayed header %q", gotHeader)
 	}
-	b, err := os.ReadFile(strings.TrimSuffix(e.Path, ".mp4") + ".json")
+	onlyFiles(t, a, "第一行标题.mp4")
+	if it := onlySaved(t, a); it.Title != "第一行标题" || it.Size != int64(len(video)) {
+		t.Errorf("downloaded %+v", it)
+	}
+	b, err := os.ReadFile(filepath.Join(a.dataDir, libraryFile))
 	if err != nil {
-		t.Fatal("no metadata file")
-	}
-	var md struct {
-		Extra struct {
-			Lyrics    string           `json:"lyrics"`
-			Chapters  []map[string]any `json:"chapters"`
-			Mentioned []string         `json:"mentioned"`
-		} `json:"extra"`
-	}
-	if err := json.Unmarshal(b, &md); err != nil {
 		t.Fatal(err)
 	}
-	if md.Extra.Lyrics != "第一句" || len(md.Extra.Chapters) != 1 || len(md.Extra.Mentioned) != 2 {
-		t.Errorf("extra = %+v", md.Extra)
-	}
-	if bytes.Contains(b, []byte("abc")) || bytes.Contains(b, []byte("X-Token")) {
-		t.Error("request headers written to the metadata file")
+	if bytes.Contains(b, []byte("secret-token")) || bytes.Contains(b, []byte("X-Token")) {
+		t.Error("request headers written to the list")
 	}
 }
 

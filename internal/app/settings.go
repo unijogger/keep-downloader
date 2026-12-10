@@ -30,6 +30,7 @@ type settingsBody struct {
 	UseHeaders      string `json:"use_headers"`
 	Segments        int    `json:"segments"`
 	TranscodeHEVC   bool   `json:"transcode_hevc"`
+	Subtitles       bool   `json:"subtitles"`
 }
 
 // serveSettings 校验并保存设置, 返回新的状态。监听地址与端口重启后生效; 解密规则立即生效。
@@ -40,7 +41,7 @@ func (a *App) serveSettings(w http.ResponseWriter, r *http.Request) {
 		DownloadProxy: cur.DownloadProxy, Quality: cur.Quality, Lang: cur.Lang, AutoCapture: cur.AutoCapture,
 		ListenHost: cur.ListenHost, Port: cur.Port, MITMRules: cur.MITMRules,
 		FilenameLen: cur.FilenameLen, FilenameTime: cur.FilenameTime, UserAgent: cur.UserAgent,
-		UseHeaders: cur.UseHeaders, Segments: cur.Segments, TranscodeHEVC: cur.TranscodeHEVC,
+		UseHeaders: cur.UseHeaders, Segments: cur.Segments, TranscodeHEVC: cur.TranscodeHEVC, Subtitles: cur.Subtitles,
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -109,7 +110,7 @@ func (a *App) serveSettings(w http.ResponseWriter, r *http.Request) {
 		c.Quality, c.Lang, c.AutoCapture = body.Quality, body.Lang, body.AutoCapture
 		c.ListenHost, c.Port, c.MITMRules = host, body.Port, body.MITMRules
 		c.FilenameLen, c.FilenameTime, c.UserAgent, c.UseHeaders = body.FilenameLen, body.FilenameTime, ua, headers
-		c.Segments, c.TranscodeHEVC = body.Segments, body.TranscodeHEVC
+		c.Segments, c.TranscodeHEVC, c.Subtitles = body.Segments, body.TranscodeHEVC, body.Subtitles
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)

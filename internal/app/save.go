@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -28,7 +27,8 @@ import (
 )
 
 // saveEntry 把一个条目存进 dir, 返回保存的文件路径。文章存为 .html, 图片放在同名的
-// 「名称_files」文件夹里; 其它条目存为媒体文件。每个条目旁边另存一个同名 .json 记录元数据。
+// 「名称_files」文件夹里; 其它条目存为媒体文件。下载位置里只有这些文件,
+// 「已下载」列表另存在数据目录里 (见 library.go)。
 func (a *App) saveEntry(ctx context.Context, m sdk.MediaInfo, dir string, progress func(string)) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -56,8 +56,8 @@ func (a *App) saveEntry(ctx context.Context, m sdk.MediaInfo, dir string, progre
 			transcodeErr = err
 		}
 	}
-	if err := a.writeMetadata(saved, m); err != nil {
-		return saved, fmt.Errorf(lang.T("已下载, 但元数据写入失败: %w", "Downloaded, but the metadata couldn't be written: %w"), err)
+	if err := a.library.add(saved, m); err != nil {
+		return saved, fmt.Errorf(lang.T("已下载, 但没能记进「已下载」列表: %w", "Downloaded, but it couldn't be added to the Downloaded list: %w"), err)
 	}
 	if transcodeErr != nil {
 		return saved, fmt.Errorf(lang.T("已下载, 但%w", "Downloaded, but %w"), transcodeErr)
@@ -287,100 +287,6 @@ func contentKind(m sdk.MediaInfo) string {
 	return m.Classify
 }
 
-// metadata 是保存在条目旁边的 .json。
-type metadata struct {
-	Title       string                   `json:"title"`
-	Kind        string                   `json:"kind,omitempty"` // article、video、audio、image、gallery、document, 见 contentKind
-	Description string                   `json:"description,omitempty"`
-	Author      string                   `json:"author,omitempty"`
-	AuthorID    string                   `json:"author_id,omitempty"`
-	Source      string                   `json:"source,omitempty"`
-	URL         string                   `json:"url,omitempty"`
-	Published   string                   `json:"published,omitempty"`
-	Saved       string                   `json:"saved"`
-	Duration    float64                  `json:"duration,omitempty"`
-	Topics      []string                 `json:"topics,omitempty"`
-	Counts      map[string]int           `json:"counts,omitempty"`
-	Comments    []map[string]interface{} `json:"comments,omitempty"`
-	Extra       map[string]any           `json:"extra,omitempty"`
-	File        string                   `json:"file"`
-}
-
-// metadataExtra 取出 OtherData 中描述条目的键 (sdk.MetadataKeys); 请求头等下载参数不写进文件。
-func metadataExtra(other map[string]string) map[string]any {
-	extra := map[string]any{}
-	for _, k := range sdk.MetadataKeys {
-		v := other[k]
-		if v == "" {
-			continue
-		}
-		switch k {
-		case "chapters":
-			var chapters []map[string]any
-			if json.Unmarshal([]byte(v), &chapters) == nil {
-				extra[k] = chapters
-			}
-		case "mentioned":
-			extra[k] = strings.Split(v, "#")
-		default:
-			extra[k] = v
-		}
-	}
-	if len(extra) == 0 {
-		return nil
-	}
-	return extra
-}
-
-func metadataPath(saved string) string {
-	return strings.TrimSuffix(saved, filepath.Ext(saved)) + ".json"
-}
-
-// writeMetadata 写条目旁边的 .json; 评论区数据到得晚时会再写一次。
-func (a *App) writeMetadata(saved string, m sdk.MediaInfo) error {
-	md := metadata{
-		Title:       entryTitle(m),
-		Kind:        contentKind(m),
-		Description: m.Description,
-		Author:      m.Author,
-		AuthorID:    m.AuthorHandle,
-		Source:      firstNonEmpty(m.SourcePlatform, m.Domain),
-		URL:         firstNonEmpty(m.CanonicalURL, m.Url),
-		Saved:       time.Now().Format(time.RFC3339),
-		Duration:    m.Duration,
-		Topics:      m.Topics,
-		File:        filepath.Base(saved),
-	}
-	if m.PublishTime > 0 {
-		md.Published = time.Unix(m.PublishTime, 0).Format(time.RFC3339)
-	}
-	counts := map[string]int{}
-	for k, v := range map[string]int{"comments": m.CommentCount, "likes": m.LikeCount, "shares": m.ShareCount, "favorites": m.FavCount} {
-		if v > 0 {
-			counts[k] = v
-		}
-	}
-	if m.ExternalID != "" {
-		if c, ok := a.store.commentsFor(m.ExternalID); ok {
-			for k, v := range map[string]*int{"comments": c.CommentCount, "likes": c.LikeCount, "shares": c.ShareCount, "favorites": c.FavCount, "reads": c.ReadCount} {
-				if v != nil {
-					counts[k] = *v
-				}
-			}
-			md.Comments = c.Comments
-		}
-	}
-	if len(counts) > 0 {
-		md.Counts = counts
-	}
-	md.Extra = metadataExtra(m.OtherData)
-	b, err := json.MarshalIndent(md, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(metadataPath(saved), b, 0o644)
-}
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if v != "" {
@@ -391,7 +297,7 @@ func firstNonEmpty(vals ...string) string {
 }
 
 // entryTitle 是条目的标题: 平台给的标题, 否则取说明文字的第一行, 再没有时取地址里的文件名
-// (资源捕获列出的条目多半只有地址)。界面上的标题按同样的先后取。
+// (「其它资源」列出的条目多半只有地址)。界面上的标题按同样的先后取。
 func entryTitle(m sdk.MediaInfo) string {
 	if t := strings.TrimSpace(m.Title); t != "" {
 		return t

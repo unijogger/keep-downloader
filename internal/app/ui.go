@@ -224,23 +224,22 @@ func (a *App) uiMux() *http.ServeMux {
 		writeJSON(w, map[string]int{"started": started, "skipped": skipped})
 	})
 	mux.HandleFunc("GET /api/library", func(w http.ResponseWriter, r *http.Request) {
-		dir := a.cfg.get().SaveDir
-		items, err := a.library.list(dir)
+		items, err := a.library.list()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, libraryView{Dir: dir, Items: items})
+		writeJSON(w, libraryView{Dir: a.cfg.get().SaveDir, Items: items})
 	})
 	mux.HandleFunc("POST /api/library/open", a.itemAction(func(id string) error {
-		p, err := a.savedPath(id)
+		p, err := a.library.path(id)
 		if err != nil {
 			return err
 		}
 		return openBrowser(p)
 	}))
 	mux.HandleFunc("POST /api/library/reveal", a.itemAction(func(id string) error {
-		p, err := a.savedPath(id)
+		p, err := a.library.path(id)
 		if err != nil {
 			return err
 		}
@@ -302,28 +301,17 @@ func (a *App) uiMux() *http.ServeMux {
 		writeJSON(w, map[string]string{"path": dir})
 	})
 	mux.HandleFunc("POST /api/items/clear", func(w http.ResponseWriter, r *http.Request) {
-		if !readJSON(w, r, &struct{}{}) {
-			return
-		}
-		a.store.clear()
-		writeJSON(w, map[string]bool{"ok": true})
-	})
-
-	// ---- 「可下载」列表上方的两个开关, 与资源捕获截下的图片 ----
-
-	// 资源捕获只存在内存里, 重启后复位。
-	mux.HandleFunc("POST /api/resource-capture", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			On bool `json:"on"`
+			Assets bool `json:"assets"` // 清空「素材」, 否则清空「可下载」
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		a.resourceCapture.Store(body.On)
-		a.store.publish(event{Type: "state"})
-		writeJSON(w, a.stateView())
+		a.store.clear(body.Assets)
+		writeJSON(w, map[string]bool{"ok": true})
 	})
-	// 网页宽松存在设置里 (relax_webpage)。
+
+	// 「可下载」列表上方的「网页宽松」, 存在设置里 (relax_webpage)。
 	mux.HandleFunc("POST /api/relax-webpage", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			On bool `json:"on"`
@@ -338,7 +326,7 @@ func (a *App) uiMux() *http.ServeMux {
 		a.store.publish(event{Type: "state"})
 		writeJSON(w, a.stateView())
 	})
-	// 截下的图片, 列表用作缩略图与放大预览。图片来自任意网站, 即使被当作页面打开也不运行其中的脚本。
+	// 截下的图片,「素材」用作缩略图与放大预览。图片来自任意网站, 即使被当作页面打开也不运行其中的脚本。
 	mux.HandleFunc("GET /api/items/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		data, ok := a.store.preview(id)
@@ -438,8 +426,6 @@ type stateView struct {
 		Version string `json:"version"`
 		Page    string `json:"page"`
 	} `json:"update,omitempty"`
-	// ResourceCapture 是「资源捕获」开着; 它不在设置里, 重启后复位。
-	ResourceCapture bool `json:"resource_capture"`
 }
 
 func (a *App) stateView() stateView {
@@ -469,7 +455,6 @@ func (a *App) stateView() stateView {
 		}
 		v.Adapters = append(v.Adapters, adapterView{Name: p.Name(), Title: title})
 	}
-	v.ResourceCapture = a.resourceCapture.Load()
 	a.mu.Lock()
 	v.Trusted = a.trusted
 	if !v.Capturing {

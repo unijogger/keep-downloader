@@ -118,7 +118,10 @@ type MediaInfo struct {
 	PublishTime    int64   // 发布时间 (epoch 秒)
 	SourcePlatform string  // 来源平台标签, 如 wechat / youtube / bilibili
 
-	ExternalID   string // 平台侧主键, 与 SourcePlatform 组合可以去重
+	ExternalID string // 平台侧主键, 与 SourcePlatform 组合可以去重
+	// ContentKey 是内容不随地址变化的标识, 给同一内容会以不同地址再次报出的来源用。独立程序据此
+	// 换上新的地址, 不再列一条。只在进程内使用, 不传给宿主: 每次报出的 Id 仍然不同。
+	ContentKey   string `json:"-"`
 	CanonicalURL string // 稳定的分享链接 (区别于抓取用的 CDN 链接 Url)
 	// Title 平台给出的独立标题; 为空时外壳从 Description 派生。
 	Title  string

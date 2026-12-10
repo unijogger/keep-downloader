@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +73,7 @@ func resourceResponse(rawURL, contentType, dest string, status int, body io.Read
 func newResourceApp(t *testing.T) (*App, *resourcePlugin) {
 	t.Helper()
 	a := newTestApp(t)
-	res := newResourcePlugin(a.resourceCapture.Load, a.claimedBySpecific, a.store, a.downloadClient)
+	res := newResourcePlugin(a.claimedBySpecific, a.store, a.downloadClient)
 	a.adapters = []sdk.Plugin{fakeAdapter{}, newWebpagePlugin(), res}
 	for _, p := range a.adapters {
 		p.SetBridge(a.bridge(p.Name()))
@@ -81,23 +83,16 @@ func newResourceApp(t *testing.T) (*App, *resourcePlugin) {
 
 func TestResourceCapture(t *testing.T) {
 	a, res := newResourceApp(t)
-	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{7}, 2000)...)
+	png := testPNG(t, 320, 200)
 	imageURL := "https://img.example.com/a/%E7%85%A7%E7%89%87.png?w=800"
 
-	// 关着时什么都不选, 也不列出。
-	resp := resourceResponse(imageURL, "image/png", "image", 200, io.NopCloser(bytes.NewReader(png)))
-	if res.Matches("img.example.com", "/a.png") || res.OnResponse(resp, nil) != nil || len(a.store.list()) != 0 {
-		t.Fatal("active while resource capture is off")
-	}
-
-	a.resourceCapture.Store(true)
 	// 专门适配器认领的请求与广告域名不看。
 	if res.Matches("127.0.0.1", "/x.png") || res.Matches("stats.g.doubleclick.net", "/p.gif") || !res.Matches("img.example.com", "/a.png") {
 		t.Error("Matches should skip claimed and ad hosts")
 	}
 
 	// 图片: 读出正文存下, 浏览器收到的内容不变; 页面加载的图片不算看过。
-	resp = resourceResponse(imageURL, "image/png", "image", 200, io.NopCloser(bytes.NewReader(png)))
+	resp := resourceResponse(imageURL, "image/png", "image", 200, io.NopCloser(bytes.NewReader(png)))
 	if res.OnResponse(resp, nil) != nil {
 		t.Fatal("resources must not take over the response")
 	}
@@ -110,7 +105,7 @@ func TestResourceCapture(t *testing.T) {
 	}
 	img := list[0]
 	if img.Media.Classify != "image" || img.Media.Suffix != ".png" || img.Media.Size != float64(len(png)) ||
-		img.Media.Domain != "example.com" || img.Played || !img.Preview {
+		img.Media.Domain != "site.example" || img.Media.Width != 320 || img.Media.Height != 200 || img.Played || !img.Preview || !img.Asset {
 		t.Errorf("image entry: %+v", img)
 	}
 	if data, ok := a.store.preview(img.Media.Id); !ok || !bytes.Equal(data, png) {
@@ -146,7 +141,7 @@ func TestResourceCapture(t *testing.T) {
 		t.Error("video body was read")
 	}
 	v := a.store.list()[0]
-	if v.Media.Classify != "video" || v.Media.Size != 52428800 || !v.Played || v.Preview {
+	if v.Media.Classify != "video" || v.Media.Size != 52428800 || !v.Played || v.Preview || v.Asset {
 		t.Errorf("video entry: %+v", v)
 	}
 
@@ -162,14 +157,102 @@ func TestResourceCapture(t *testing.T) {
 	res.OnResponse(resourceResponse("https://docs.example.com/paper.pdf", "application/pdf", "document", 200, io.NopCloser(strings.NewReader("%PDF"))), nil)
 	res.OnResponse(resourceResponse("https://media.example.com/hls/index.m3u8", "application/vnd.apple.mpegurl", "empty", 200, io.NopCloser(strings.NewReader("#EXTM3U"))), nil)
 	list = a.store.list()
-	if pl, pdf := list[0], list[1]; pl.Media.OtherData["media_kind"] != "m3u8" || pl.Played || pdf.Media.Classify != "document" || !pdf.Played {
+	if pl, pdf := list[0], list[1]; pl.Media.OtherData["media_kind"] != "m3u8" || pl.Played || pdf.Media.Classify != "document" || !pdf.Played || pdf.Media.Domain != "example.com" {
 		t.Errorf("playlist %+v\npdf %+v", pl, pdf)
 	}
 
-	// 清空列表时一并丢掉截下的图片。
-	a.store.clear()
-	if _, ok := a.store.preview(img.Media.Id); ok {
-		t.Error("preview survived clear")
+	// 有适配器报出音视频的网站, 音视频不在这里列出, 不管认不认得出 CDN; 图片照常列出。
+	n := len(a.store.list())
+	resp = resourceResponse("https://sns-video-hw.xhscdn.com/stream/1.mp4", "video/mp4", "video", 206, io.NopCloser(strings.NewReader("x")))
+	resp.Request.Header.Del("Referer")
+	res.OnResponse(resp, nil)
+	resp = resourceResponse("https://new-cdn.example.net/2.mp4", "video/mp4", "video", 206, io.NopCloser(strings.NewReader("x")))
+	resp.Request.Header.Set("Referer", "https://www.xiaohongshu.com/")
+	res.OnResponse(resp, nil)
+	if len(a.store.list()) != n {
+		t.Error("video from a site with its own adapter listed again")
+	}
+
+	// 本程序窗口里显示的封面不带来源页, 不算素材; 网页里的同一张图照常列出。
+	a.store.add(sdk.MediaInfo{Id: "v", CoverUrl: "http://i.example.com/cover.png"}, true)
+	for i, referer := range []string{"", "https://site.example/"} {
+		resp = resourceResponse("https://i.example.com:443/cover.png", "image/png", "image", 200, io.NopCloser(bytes.NewReader(png)))
+		resp.Request.Header.Set("Referer", referer)
+		res.OnResponse(resp, nil)
+		if got := len(a.store.list()); got != n+1+i {
+			t.Errorf("cover with referer %q: %d listed, want %d", referer, got, n+1+i)
+		}
+	}
+
+	// 清空「可下载」不动素材, 图片不会再列一遍; 清空素材时一并丢掉截下的图片, 之后可以重新列出。
+	again := func() {
+		res.OnResponse(resourceResponse(imageURL, "image/png", "image", 200, io.NopCloser(bytes.NewReader(png))), nil)
+	}
+	a.store.clear(false)
+	again()
+	if l := a.store.list(); len(l) != 2 || !l[0].Asset || !l[1].Asset {
+		t.Errorf("after clearing downloads: %+v", l)
+	}
+	a.store.clear(true)
+	if _, ok := a.store.preview(img.Media.Id); ok || len(a.store.list()) != 0 {
+		t.Error("assets or previews survived clear")
+	}
+	again()
+	if len(a.store.list()) != 1 {
+		t.Error("image not listed again after clearing assets")
+	}
+}
+
+func testPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	m := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range m.Pix {
+		m.Pix[i] = byte(i * 31 >> 3)
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, m); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestImageSize(t *testing.T) {
+	webp := func(kind string, data ...byte) []byte {
+		return append([]byte("RIFF\x00\x00\x00\x00WEBP"+kind+"\x00\x00\x00\x00"), append(data, make([]byte, 16)...)...)
+	}
+	ispe := func(w, h byte) string {
+		return "ispe\x00\x00\x00\x00\x00\x00" + string([]byte{w, 0}) + "\x00\x00" + string([]byte{h, 0})
+	}
+	for name, c := range map[string]struct {
+		data []byte
+		w, h int
+	}{
+		"png":       {testPNG(t, 30, 20), 30, 20},
+		"webp vp8x": {webp("VP8X", 0, 0, 0, 0, 0x7f, 0x07, 0, 0x37, 0x04, 0), 1920, 1080},
+		"webp vp8l": {webp("VP8L", 0x2f, 0x3f, 0xc1, 0x31, 0), 320, 200},
+		"webp vp8":  {webp("VP8 ", 0, 0, 0, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0xe0, 0x01), 640, 480},
+		"avif":      {[]byte("\x00\x00\x00\x20ftypavif" + ispe(1, 1) + ispe(4, 3)), 1024, 768},
+		"svg":       {[]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), 0, 0},
+		"short":     {[]byte("RIFF"), 0, 0},
+	} {
+		if w, h := imageSize(c.data); w != c.w || h != c.h {
+			t.Errorf("%s: %d×%d, want %d×%d", name, w, h, c.w, c.h)
+		}
+	}
+}
+
+// 图片再多也只挤掉图片, 不挤掉可下载的内容。
+func TestAssetsHaveTheirOwnLimit(t *testing.T) {
+	s := newStore()
+	s.add(sdk.MediaInfo{Id: "video", Classify: "video"}, true)
+	for i := range maxAssets + 5 {
+		s.add(sdk.MediaInfo{Id: fmt.Sprint(i), Classify: "image", OtherData: map[string]string{sdk.OtherKeyAdapter: resourcesName}}, false)
+	}
+	if _, ok := s.get("video"); !ok || len(s.list()) != maxAssets+1 {
+		t.Errorf("video kept %v, %d listed", ok, len(s.list()))
+	}
+	if _, ok := s.get("4"); ok {
+		t.Error("oldest images not dropped")
 	}
 }
 
@@ -333,15 +416,6 @@ func TestListSwitchesAndBatchSave(t *testing.T) {
 		var v map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &v)
 		return rec.Code, v
-	}
-
-	// 资源捕获只在内存里。
-	if c, v := post("/api/resource-capture", `{"on":true}`); c != 200 || v["resource_capture"] != true || !a.resourceCapture.Load() {
-		t.Errorf("resource capture on: %d %v", c, v["resource_capture"])
-	}
-	cfg, _ := loadConfig(a.dataDir)
-	if b, _ := os.ReadFile(cfg.path); bytes.Contains(b, []byte("resource")) {
-		t.Error("resource capture written to the settings file")
 	}
 
 	// 网页宽松存进设置文件, 其它设置照旧保存时不受影响。

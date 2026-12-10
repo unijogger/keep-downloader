@@ -341,9 +341,9 @@ func (p *XiaohongshuPlugin) handleComments(noteID string, body []byte) {
 }
 
 func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
-	// 按 note_id 去重(一条笔记只发一次, 经 MarkMedia 标记)。
+	// 按 note_id 去重(一条笔记只发一次, 经 claim 标记)。
 	noteSign := sdk.Md5("xhs-note:" + n.NoteID)
-	if p.bridge.MediaIsMarked(noteSign) {
+	if !claim(p.bridge, noteSign) {
 		return
 	}
 
@@ -405,7 +405,6 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 			Played:         played,
 			OtherData:      other,
 		}
-		p.bridge.MarkMedia(noteSign)
 		p.bridge.Send("newResources", res)
 		return
 	}
@@ -441,6 +440,5 @@ func (p *XiaohongshuPlugin) emitNote(n xhsNote) {
 	if p.bridge.SaveContent != nil {
 		p.bridge.SaveContent(res.Id, []byte(buildXhsHTML(body, n.Images)))
 	}
-	p.bridge.MarkMedia(noteSign)
 	p.bridge.Send("newResources", res)
 }

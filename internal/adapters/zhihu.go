@@ -110,7 +110,11 @@ func (p *ZhihuPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *ht
 		}
 	}
 
-	safeGo(func() { p.handleDoc(decoded, kind, targetID) })
+	c := parseZhihuInitData(decoded, kind, targetID)
+	if c == nil || c.HTML == "" {
+		return nil // 没读出内容 (可能是改版了), 不接管, 留给后面的通用网页
+	}
+	safeGo(func() { p.emit(c) })
 	return resp // 接管该文档, 宿主不再调度后续插件, 不会被再报出一次
 }
 
@@ -268,14 +272,6 @@ func zhihuCanonical(c *zhihuContent) string {
 }
 
 // ---- 发射 ------------------------------------------------------------
-
-func (p *ZhihuPlugin) handleDoc(body []byte, kind, targetID string) {
-	c := parseZhihuInitData(body, kind, targetID)
-	if c == nil || c.HTML == "" {
-		return
-	}
-	p.emit(c)
-}
 
 func (p *ZhihuPlugin) emit(c *zhihuContent) {
 	// 按 类型+id 去重(一条回答/文章只发一次, 经 claim 标记)。

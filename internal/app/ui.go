@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -275,7 +276,9 @@ func (a *App) uiMux() *http.ServeMux {
 		case "cert":
 			err = revealPath(a.ca.certPath)
 		case "data":
-			err = openBrowser(a.dataDir)
+			// 显示目录里的日志, 不直接打开目录: Windows 打开不带扩展名的路径时会补上 .exe, 而内嵌浏览器的
+			// 数据就在旁边的 keep-downloader.exe 文件夹里, 会打开成那一个。
+			err = revealPath(filepath.Join(a.dataDir, logFile))
 		default:
 			err = fmt.Errorf("unknown location %q", body.What)
 		}

@@ -885,11 +885,12 @@
     const excerpt = excerptOf(m, title);
     const link = linkOf(m);
     const added = addedAt(it);
-    // 信息行: 类型、扩展名、来源、作者、大小、报出的时刻; 范围是「全部」时再标出看没看过。
+    // 信息行: 类型、扩展名、来源、是不是通用解析兜底的、作者、大小、报出的时刻; 范围是「全部」时再标出看没看过。
     const meta = el('div', { class: 'item-meta' },
       el('span', { class: 'kind-tag', text: kindName(kindOf(m)) }),
       extTag(m.Suffix) && el('span', { class: 'ext-tag', text: extTag(m.Suffix) }),
       sourceName(foundSource(m)) && el('span', { text: sourceName(foundSource(m)) }),
+      m.OtherData && m.OtherData.fallback && el('span', { class: 'fallback-mark', title: t('fallbackHint'), text: t('fallbackMark') }),
       m.Author && el('span', { text: m.Author }),
       m.Size > 0 && el('span', { class: 'num', text: fileSize(m.Size) }),
       added > 0 && el('span', { class: 'num', title: fullTime(added), text: clock(added) }),

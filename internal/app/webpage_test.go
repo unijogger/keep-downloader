@@ -142,7 +142,7 @@ func TestWebpageDecodesDeclaredCharset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, page, ok := extractWebpage([]byte(gbk), "text/html", "https://www.example.cn/walk")
+	m, page, ok := extractWebpage([]byte(gbk), "text/html", "https://www.example.cn/walk", nil)
 	if !ok {
 		t.Fatal("GBK page was not extracted")
 	}
@@ -157,7 +157,7 @@ func TestWebpageSkips(t *testing.T) {
 	p.SetBridge(bridge)
 	page := []byte(articleHTML("一篇文章"))
 
-	for _, host := range []string{"mp.weixin.qq.com", "www.bilibili.com", "zhuanlan.zhihu.com", "www.youtube.com", "music.163.com", "stats.g.doubleclick.net"} {
+	for _, host := range []string{"mp.weixin.qq.com", "www.bilibili.com", "zhuanlan.zhihu.com", "www.linkedin.com", "www.youtube.com", "music.163.com", "stats.g.doubleclick.net"} {
 		if p.Matches(host, "/") {
 			t.Errorf("%s should be left to its own adapter or blocked", host)
 		}
@@ -166,8 +166,19 @@ func TestWebpageSkips(t *testing.T) {
 		t.Error("search result pages should be skipped")
 	}
 	// LinkedIn 的适配器只管个人主页, 文章当作普通网页。
-	if !p.Matches("www.linkedin.com", "/pulse/some-article") || p.Matches("www.linkedin.com", "/in/example/") || p.Matches("www.linkedin.com", "/feed/") {
-		t.Error("only LinkedIn articles should be handled as ordinary pages")
+	if !p.Matches("www.linkedin.com", "/pulse/some-article") || textSiteOf("www.linkedin.com", "/pulse/some-article") != nil {
+		t.Error("LinkedIn articles should be handled as ordinary pages")
+	}
+	// 专门适配器读不出时兜底的只有内容页。
+	for path, want := range map[string]bool{
+		"www.linkedin.com/in/example/": true, "www.linkedin.com/in/example/details/skills/": false, "www.linkedin.com/feed/": false,
+		"www.zhihu.com/question/1/answer/2": true, "zhuanlan.zhihu.com/p/3": true, "www.zhihu.com/question/1": false, "www.zhihu.com/hot": false,
+		"mp.weixin.qq.com/s": true, "mp.weixin.qq.com/s/AbC_1": true, "mp.weixin.qq.com/mp/profile_ext": false, "channels.weixin.qq.com/s": false,
+	} {
+		host, rest, _ := strings.Cut(path, "/")
+		if p.Matches(host, "/"+rest) != want {
+			t.Errorf("%s: want %v", path, want)
+		}
 	}
 	for _, host := range []string{"news.qq.com", "www.example.com", "chat.example.ai"} {
 		if !p.Matches(host, "/") {

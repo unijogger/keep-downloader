@@ -284,8 +284,10 @@ func Run(opt Options) error {
 	return a.Close()
 }
 
+const logFile = "keep-downloader.log"
+
 func setupLog(dataDir string) {
-	p := filepath.Join(dataDir, "keep-downloader.log")
+	p := filepath.Join(dataDir, logFile)
 	if info, err := os.Stat(p); err == nil && info.Size() > 5<<20 {
 		_ = os.Remove(p)
 	}

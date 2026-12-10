@@ -84,12 +84,15 @@ func (p *WxArticlePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx)
 	Path := resp.Request.URL.Path
 
 	if host == "mp.weixin.qq.com" && strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
-		var body []byte
-		var err error
-
-		// Handle Gzip
+		raw, err := io.ReadAll(resp.Body)
+		// 先原样放回: 下面认不出文章时不接管, 后面的通用网页和浏览器拿到的仍是原来的内容。
+		resp.Body = restoreBody(raw)
+		if err != nil {
+			return nil
+		}
+		body := raw
 		if strings.Contains(resp.Header.Get("Content-Encoding"), "gzip") {
-			gzReader, err := gzip.NewReader(resp.Body)
+			gzReader, err := gzip.NewReader(bytes.NewReader(raw))
 			if err != nil {
 				return nil
 			}
@@ -98,24 +101,17 @@ func (p *WxArticlePlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx)
 				return nil
 			}
 			gzReader.Close()
-			// Remove encoding header since we are returning decompressed body
-			resp.Header.Del("Content-Encoding")
-		} else {
-			body, err = io.ReadAll(resp.Body)
-			if err != nil {
-				return nil
-			}
 		}
 
 		// Validation: Ensure it looks like a real article (Positive Validation)
 		bodyStr := string(body)
 		// Standard WeChat articles have 'id="activity-name"' (title) or 'id="js_content"' (body)
 		if !strings.Contains(bodyStr, "id=\"activity-name\"") && !strings.Contains(bodyStr, "id=\"js_content\"") {
-			// Not an article (likely verification, login, or other redirect page)
-			// Restore body for browser
-			resp.Body = io.NopCloser(bytes.NewBuffer(body))
-			return resp
+			// 验证、登录等页面, 也可能是文章改版了: 不接管, 由通用网页判断。
+			return nil
 		}
+		// 下面交还的是解压后的内容。
+		resp.Header.Del("Content-Encoding")
 
 		resp.Body = io.NopCloser(bytes.NewBuffer(body))
 		// Update Content-Length

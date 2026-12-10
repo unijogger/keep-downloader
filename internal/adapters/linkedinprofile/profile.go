@@ -34,6 +34,8 @@ func CanonicalURL(u *url.URL) string {
 // Profile 保存个人主页的元数据和构建好的可读正文。
 type Profile struct {
 	Name, Headline, Location, Image, HTML string
+
+	Sections []string // 正文里有哪些栏目, 如 about、experience
 }
 
 type profileSection struct {
@@ -159,9 +161,12 @@ func isSectionVisible(n *html.Node) bool {
 	return true
 }
 
+// headingCount 是栏目标题后面的条数, 如「技能 (58)」。
+var headingCount = regexp.MustCompile(`\s*[(（]\d+[)）]$`)
+
 func sectionKind(markers []string) *profileSection {
 	for _, marker := range markers {
-		label := strings.ToLower(marker)
+		label := headingCount.ReplaceAllString(strings.ToLower(marker), "")
 		key := strings.TrimSuffix(strings.TrimPrefix(label, "profile_"), "-section")
 		key, _, _ = strings.Cut(key, "_top_anchor")
 		key = strings.ReplaceAll(key, "-", "_")
@@ -293,6 +298,94 @@ func findPerson(root *html.Node, base *url.URL, canonical, name string) map[stri
 	return byName
 }
 
+// topCard 是登录后的主页顶部的卡片。这种网页没有 h1, 样式名是每次构建都变的散列值, 能认的只有
+// 指向本人「联系方式」的链接: 离它最近、含有 h2 的上层里, 唯一的 h2 就是姓名。
+type topCard struct {
+	name, contact *html.Node
+}
+
+func findTopCard(main *html.Node, base *url.URL, canonical string) *topCard {
+	contact := find(main, func(n *html.Node) bool {
+		if n.Data != "a" {
+			return false
+		}
+		u := safeURL(base, attr(n, "href"))
+		if u == nil {
+			return false
+		}
+		path, ok := strings.CutSuffix(strings.TrimSuffix(u.Path, "/"), "/overlay/contact-info")
+		return ok && CanonicalURL(&url.URL{Scheme: u.Scheme, Host: u.Host, Path: path}) == canonical
+	})
+	if contact == nil {
+		return nil
+	}
+	for parent := range contact.Ancestors() {
+		var headings []*html.Node
+		for n := range parent.Descendants() {
+			if n.Type == html.ElementNode && isHeading(n, "2") {
+				headings = append(headings, n)
+			}
+		}
+		if len(headings) == 1 && textOf(headings[0]) != "" {
+			return &topCard{name: headings[0], contact: contact}
+		}
+		if len(headings) > 0 || parent == main {
+			break
+		}
+	}
+	return nil
+}
+
+// pronouns 是姓名旁边的人称代词, 如 He/Him。
+var pronouns = regexp.MustCompile(`(?i)^(he|she|they|他|她|他们)/\pL+(/\pL+)?$`)
+
+// details 取出姓名与「联系方式」之间的几段文字: 第一段是职业标题, 最后一段是所在地, 中间可能有公司与学校。
+// 人称代词和「· 2 度」这样的人脉关系不算。
+func (c *topCard) details(main *html.Node) (headline, location string) {
+	var lines []string
+	after := false
+	for n := range main.Descendants() {
+		if n == c.contact {
+			break
+		}
+		if n == c.name {
+			after = true
+		}
+		if !after || n.Type != html.ElementNode || n.Data != "p" {
+			continue
+		}
+		text := textOf(n)
+		if slices.Contains(slices.Collect(c.contact.Ancestors()), n) {
+			text, _, _ = strings.Cut(text, textOf(c.contact))
+		} else if strings.HasPrefix(text, "·") {
+			continue
+		}
+		if text = strings.Trim(text, " ·"); text != "" && !pronouns.MatchString(text) {
+			lines = append(lines, text)
+		}
+	}
+	if len(lines) > 0 {
+		headline = lines[0]
+	}
+	if len(lines) > 1 {
+		location = lines[len(lines)-1]
+	}
+	return headline, location
+}
+
+// photo 是姓名前面的头像。姓名后面的头像是共同好友的, 不能拿来用。
+func (c *topCard) photo(main *html.Node) *html.Node {
+	for n := range main.Descendants() {
+		if n == c.name {
+			break
+		}
+		if n.Type == html.ElementNode && n.Data == "img" && strings.Contains(attr(n, "src"), "/profile-displayphoto") {
+			return n
+		}
+	}
+	return nil
+}
+
 // Parse 从主页响应提取资料栏目，找不到当前主页的身份时返回 nil。
 func Parse(reader io.Reader, base *url.URL, canonical string) *Profile {
 	root, err := html.Parse(reader)
@@ -308,6 +401,7 @@ func Parse(reader io.Reader, base *url.URL, canonical string) *Profile {
 	if main == nil {
 		return nil
 	}
+	p := &Profile{}
 	var sections strings.Builder
 	seen := make(map[string]bool)
 	for n := range main.Descendants() {
@@ -335,18 +429,24 @@ func Parse(reader io.Reader, base *url.URL, canonical string) *Profile {
 			label = kind.title
 		}
 		seen[kind.key] = true
+		p.Sections = append(p.Sections, kind.key)
 		fmt.Fprintf(&sections, "<section><h2>%s</h2>", html.EscapeString(label))
 		writeSection(&sections, section, heading, base)
 		sections.WriteString("</section>\n")
 	}
 
-	p := &Profile{}
 	p.Name = textOf(find(main, func(n *html.Node) bool {
 		return n.Data == "h1" && (hasClass(n, "top-card-layout__title") || hasClass(n, "text-heading-xlarge")) ||
 			n.Data == "p" && attr(n.Parent, "data-view-name") == "profile-top-card-verified-badge"
 	}))
 	if p.Name == "" && sections.Len() > 0 {
 		p.Name = textOf(find(main, func(n *html.Node) bool { return isHeading(n, "1") }))
+	}
+	var card *topCard
+	if p.Name == "" {
+		if card = findTopCard(main, base, canonical); card != nil {
+			p.Name = textOf(card.name)
+		}
 	}
 	person := findPerson(root, base, canonical, p.Name)
 	if p.Name == "" {
@@ -359,13 +459,18 @@ func Parse(reader io.Reader, base *url.URL, canonical string) *Profile {
 		return hasClass(n, "top-card-layout__headline") || attr(n, "data-view-name") == "profile-top-card-headline" ||
 			hasClass(n, "text-body-medium") && hasClass(n.Parent, "pv-text-details__left-panel")
 	}))
+	if card != nil {
+		p.Headline, p.Location = card.details(main)
+	}
 	if p.Headline == "" {
 		p.Headline = stringField(person["jobTitle"])
 	}
-	p.Location = textOf(find(main, func(n *html.Node) bool {
-		return hasClass(n, "top-card__subline-item") || attr(n, "data-view-name") == "profile-top-card-location" ||
-			hasClass(n, "text-body-small") && hasClass(n, "t-black--light") && hasClass(n.Parent, "pv-text-details__left-panel")
-	}))
+	if p.Location == "" {
+		p.Location = textOf(find(main, func(n *html.Node) bool {
+			return hasClass(n, "top-card__subline-item") || attr(n, "data-view-name") == "profile-top-card-location" ||
+				hasClass(n, "text-body-small") && hasClass(n, "t-black--light") && hasClass(n.Parent, "pv-text-details__left-panel")
+		}))
+	}
 	if p.Location == "" {
 		p.Location = stringField(person["address"])
 		if addr, ok := person["address"].(map[string]any); ok {
@@ -382,6 +487,9 @@ func Parse(reader io.Reader, base *url.URL, canonical string) *Profile {
 		return n.Data == "img" && (hasClass(n, "top-card-layout__entity-image") ||
 			hasClass(n, "pv-top-card-profile-picture__image") || attr(n.Parent, "data-view-name") == "profile-top-card-member-image")
 	})
+	if photo == nil && card != nil {
+		photo = card.photo(main)
+	}
 	var images []string
 	if photo != nil {
 		images = append(images, attr(photo, "src"), attr(photo, "data-delayed-url"))

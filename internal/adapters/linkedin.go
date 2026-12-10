@@ -144,7 +144,7 @@ func (p *LinkedInPlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 		Title: profile.Name, Description: profile.Headline, Author: profile.Name, AuthorAvatar: profile.Image,
 		OtherData: map[string]string{"author_bio": profile.Headline, "location": profile.Location},
 	}
-	p.logf("列出 %s", canonical)
+	p.logf("列出 %s, 栏目: %s", canonical, strings.Join(profile.Sections, " "))
 	p.bridge.SaveContent(id, page)
 	p.bridge.Send("newResources", entry)
 	if p.bridge.MarkMedia != nil {
@@ -157,7 +157,7 @@ func (p *LinkedInPlugin) OnResponse(resp *http.Response, _ *goproxy.ProxyCtx) *h
 // 只有个数, 没有内容, 可以放心发给别人看。
 func linkedinShape(page []byte) string {
 	var parts []string
-	for _, mark := range []string{"<main", "<h1", "<h2", "<section", "componentkey=", "data-view-name=", "ld+json", "bpr-guid", "identity.profile", "<script"} {
+	for _, mark := range []string{"<main", "<h1", "<h2", "<section", "componentkey=", "data-view-name=", "ld+json", "bpr-guid", "identity.profile", "<script", "/overlay/contact-info", "<template", "<div hidden"} {
 		parts = append(parts, fmt.Sprintf("%s=%d", strings.Trim(mark, "<="), bytes.Count(page, []byte(mark))))
 	}
 	return strings.Join(parts, " ")

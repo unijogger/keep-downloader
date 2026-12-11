@@ -172,7 +172,7 @@ scripts/package-plugin.sh                       # 打各系统的插件包，产
 
 打包时按 [third_party/tools.lock](third_party/tools.lock) 下载附带的 yt-dlp、ffmpeg、deno 与它们的许可证，逐个核对 SHA-256，所以需要联网。下载的文件缓存在 `.cache/tools/`，再次打包时不重复下载。更换这些工具的版本见 [docs/maintenance.md](docs/maintenance.md) 第 4 节。
 
-正式版本号写在仓库根目录的 [VERSION](VERSION) 文件中。发布新版本时先更新并提交该文件，再给这个提交打上同版本的标签。例如 `VERSION` 为 `0.1.0` 时，运行 `git tag v0.1.0 && git push origin v0.1.0`。GitHub Actions 会运行测试，核对标签和 `VERSION`，在 macOS、Linux 上分别打出各系统的安装包与插件包，然后创建 Release。插件通过发布页检查更新。同一版本需要重发时，把标签移到新的提交并强制推送：`git tag -f v0.1.0 && git push -f origin v0.1.0`。各系统的包都打成功后，工作流会删掉原来的 Release，再用新打的包重建；打包失败时，原来的 Release 保持不变。
+正式版本号写在仓库根目录的 [VERSION](VERSION) 文件中。发布新版本时先更新并提交该文件，再给这个提交打上同版本的标签。例如 `VERSION` 为 `0.1.0` 时，运行 `git tag v0.1.0 && git push origin v0.1.0`。GitHub Actions 会运行测试，核对标签和 `VERSION`，在 macOS、Linux 上分别打出各系统的安装包与插件包，然后创建 Release。插件通过发布页检查更新。同一版本需要重发时，把标签移到新的提交并强制推送：`git tag -f v0.1.0 && git push -f origin v0.1.0`。各系统打包成功后，工作流会覆盖现有 Release 的同名附件，最后更新 `SHA256SUMS`。已安装这个版本的用户需重新下载并安装。
 
 设计说明见 [docs/design.md](docs/design.md)。增加一个网站见[适配器开发指南](docs/adapter-guide.md)。
 

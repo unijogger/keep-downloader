@@ -137,12 +137,13 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum keep-downloader* > SHA256SUMS && cat SHA256SUMS
-      # 同一版本重发时 (把标签移到新的提交后强制推送), 先删掉已有的 Release 再按这次打出的包重建。
-      # 这一步在所有包都打成功之后才执行, 打包失败时原来的 Release 不受影响。
+      # 同版本重发时，所有包构建完成后覆盖同名附件，最后更新校验清单。
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+            gh release upload "$GITHUB_REF_NAME" dist/keep-downloader* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

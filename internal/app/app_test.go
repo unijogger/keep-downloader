@@ -365,6 +365,7 @@ func TestSaveArticleLocalizesImages(t *testing.T) {
 <img data-src="` + img.URL + `/a.png?x=1&amp;y=2" class="lazy">
 <img src="` + img.URL + `/b.png">
 <img src="` + img.URL + `/bad">
+<a href="` + img.URL + `/video.mp4">打开视频</a>
 </body></html>`
 	m := sdk.MediaInfo{Id: "art", Url: "https://mp.weixin.qq.com/s/abc", Classify: "article", Suffix: ".html",
 		Title: "标题: 测试/文章", Author: "作者", SourcePlatform: "wechat", ExternalID: "ext1"}
@@ -391,6 +392,9 @@ func TestSaveArticleLocalizesImages(t *testing.T) {
 	}
 	if !strings.Contains(html, img.URL+"/bad") {
 		t.Error("failed image should keep its address")
+	}
+	if !strings.Contains(html, `href="`+img.URL+`/video.mp4"`) || len(referers) != 3 {
+		t.Errorf("expected the original video link and only three image requests, got %d requests:\n%s", len(referers), html)
 	}
 	files, _ := os.ReadDir(strings.TrimSuffix(e.Path, ".html") + "_files")
 	if len(files) != 2 {

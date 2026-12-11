@@ -174,7 +174,7 @@ func TestDescribeAndMatchRealAdapters(t *testing.T) {
 	if err := plugin.Call("Plugin.Describe", DescribeArgs{Protocol: 1}, &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Protocol != 1 || len(d.Plugins) != 9 {
+	if d.Protocol != 1 || len(d.Plugins) != 10 {
 		t.Fatalf("describe = %+v", d)
 	}
 	titles := map[string]string{}
@@ -189,7 +189,7 @@ func TestDescribeAndMatchRealAdapters(t *testing.T) {
 			t.Errorf("%s fetch = %v", p.Name, p.Fetch)
 		}
 	}
-	if titles["wx_video"] != "微信视频号" || titles["youtube"] != "YouTube" || titles["linkedin_profile"] != "LinkedIn 个人主页" {
+	if titles["wx_video"] != "微信视频号" || titles["youtube"] != "YouTube" || titles["linkedin_profile"] != "LinkedIn 个人主页" || titles["x"] != "X" {
 		t.Errorf("titles = %v", titles)
 	}
 
@@ -205,6 +205,12 @@ func TestDescribeAndMatchRealAdapters(t *testing.T) {
 	}
 	if strings.Join(m.Names, ",") != "linkedin_profile" {
 		t.Errorf("LinkedIn profile match = %v", m.Names)
+	}
+	if err := plugin.Call("Plugin.Match", MatchArgs{Host: "x.com", Path: "/i/api/graphql/example/TweetDetail"}, &m); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(m.Names, ",") != "x" {
+		t.Errorf("X post match = %v", m.Names)
 	}
 	if err := plugin.Call("Plugin.Match", MatchArgs{Host: "example.org", Path: "/"}, &m); err != nil {
 		t.Fatal(err)

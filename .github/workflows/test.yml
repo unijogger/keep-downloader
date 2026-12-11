@@ -11,11 +11,11 @@ jobs:
       # 一个系统失败时其它系统照样跑完, 才看得出问题是不是只在那个系统上。
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, windows-latest] # macOS 用 Intel 机器, 原因见 release.yml
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       - run: go vet ./...

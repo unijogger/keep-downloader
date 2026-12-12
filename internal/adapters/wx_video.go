@@ -256,6 +256,7 @@ var qqInjectionNonce = strconv.FormatInt(time.Now().UnixNano(), 36)
 type WxVideoPlugin struct {
 	bridge    *sdk.Bridge
 	galleryMu sync.Mutex // 串行处理同一图集并发上报时的检查与标记。
+	videoMu   sync.Mutex // 串行写入播放标记和上报视频条目。
 }
 
 func init() {
@@ -355,7 +356,14 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 
 		// 播放到的视频记为看过。
 		videoUrl := resp.Request.URL.String()
-		safeGo(func() { p.bridge.MarkPlayed(videoUrl) })
+		safeGo(func() {
+			p.videoMu.Lock()
+			defer p.videoMu.Unlock()
+			if mark := wxVideoPlaybackMark(videoUrl); mark != "" {
+				p.bridge.MarkMedia(mark)
+			}
+			p.bridge.MarkPlayed(videoUrl)
+		})
 
 		return resp
 	}
@@ -437,6 +445,19 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 	}
 
 	return nil
+}
+
+// 播放地址和元数据地址可能带不同的令牌，用 encfilekey 认同一个视频。
+// 标记由宿主管理，清空可下载列表时与普通视频标记一起清掉。
+func wxVideoPlaybackMark(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if key := u.Query().Get("encfilekey"); key != "" {
+		return "wx-video-played:key:" + sdk.Md5(key)
+	}
+	return "wx-video-played:url:" + sdk.Md5(rawURL)
 }
 
 func (p *WxVideoPlugin) handleWechatRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -701,8 +722,7 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 		contentKey = "wx-video:" + feedID
 	}
 
-	// Played 留空: 视频在页面渲染时就报出, 推荐流会预载。用户真正播放时视频流经过代理,
-	// OnResponse 发出 videoPlayed, 外壳据此把条目标为看过。
+	// 推荐流会预载。报出前检查视频流是否已经经过代理。
 	res := sdk.MediaInfo{
 		Id:             id,
 		Url:            rawUrl,
@@ -1011,7 +1031,14 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 	if !claim(p.bridge, urlSign) {
 		return
 	}
-	safeGo(func() { p.bridge.Report(res) })
+	safeGo(func() {
+		p.videoMu.Lock()
+		defer p.videoMu.Unlock()
+		if mark := wxVideoPlaybackMark(res.Url); mark != "" {
+			res.Played = p.bridge.MediaIsMarked(mark)
+		}
+		p.bridge.Report(res)
+	})
 }
 
 func (p *WxVideoPlugin) captureGallery(feed, desc map[string]interface{}, media []interface{}, viewed bool) {

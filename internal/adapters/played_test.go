@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -109,5 +110,42 @@ func TestWxVideoPlayedOnlyWhenViewed(t *testing.T) {
 	p.handleMedia(gallery, true)
 	if event, m := nextSent(t, ch); event != "ReportViewed" || !m.Played {
 		t.Fatalf("viewed gallery should count as viewed: %s %+v", event, m)
+	}
+}
+
+func TestWxVideoPlaybackBeforeMetadata(t *testing.T) {
+	b, sent := recordingBridge()
+	played := make(chan string, 1)
+	b.TypeSuffix = func(string) (string, string) { return "video", ".mp4" }
+	b.MarkPlayed = func(url string) { played <- url }
+	p := &WxVideoPlugin{bridge: b}
+
+	const playbackURL = "https://finder.video.qq.com/251/20302/stodownload?encfilekey=KEY&token=playback"
+	resp := &http.Response{
+		Request:    httptest.NewRequest(http.MethodGet, playbackURL, nil),
+		StatusCode: http.StatusPartialContent,
+		Header:     http.Header{"Content-Type": {"video/mp4"}},
+	}
+	if p.OnResponse(resp, nil) != resp {
+		t.Fatal("playback response was not recognized")
+	}
+	select {
+	case got := <-played:
+		if got != playbackURL {
+			t.Fatalf("playback event URL = %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no playback event was sent")
+	}
+
+	for _, tc := range []struct {
+		key    string
+		played bool
+	}{{"KEY", true}, {"KEY2", false}} {
+		p.handleMedia([]byte(`{"objectDesc":{"mediaType":4,"media":[
+			{"mediaType":4,"url":"https://finder.video.qq.com/251/20302/stodownload?encfilekey=`+tc.key+`&token=metadata"}]}}`), false)
+		if event, media := nextSent(t, sent); event != "Report" || media.Played != tc.played {
+			t.Errorf("key %s: event = %q, played = %v, want Report and %v", tc.key, event, media.Played, tc.played)
+		}
 	}
 }

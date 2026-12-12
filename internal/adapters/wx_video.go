@@ -7,7 +7,7 @@
 //     (2) JSBridge invoke 劫持 IIFE — 评论面板触发评论 endpoint 时, wrap callback 把 response
 //     通过 /keep-downloader/wechat?type=2 上报 (见下方 jsBridgeHook 注释).
 //   - OnRequest: /keep-downloader/wechat?type=1|2 是注入脚本回报的端点
-//   - type=1: 视频或图集渲染 → 报出条目 (handleWechatRequest → handleMedia)
+//   - type=1: 视频或图集渲染或播放 → 报出条目 (handleWechatRequest → handleMedia)
 //   - type=2: 评论面板点开触发评论 endpoint → 视频补 + 评论 enrichment (handleWechatCommentRequest → handleWechatComments)
 //
 // 评论 endpoint 名按 WX 版本漂移 (旧 findergetcommentdetail / 新 pc_findergetcommentlist),
@@ -53,6 +53,24 @@ func isWxCoverURL(u string) bool {
 var qqMediaRegex = regexp.MustCompile(`get\s*media\(\)\{`)
 var wxGalleryGetter = regexp.MustCompile(`get\s+(?:images|feedImages)\(\)\{`)
 var wxGalleryPlayerImages = regexp.MustCompile(`\b([\w$]+)\.feed\.feedImages\b`)
+var wxVideoPlayerSetup = regexp.MustCompile(`(\b__name:\s*["']VideoPlayer["']\s*,\s*props:\s*\{[^;]{0,700}?\}\s*,\s*emits:\s*\[[^\]]{0,600}\]\s*,\s*setup\s*\(\s*([\w$]+)\s*,\s*\{\s*emit:\s*([\w$]+)\s*\}\s*\)\s*\{)`)
+
+const (
+	wxFinderEntryScript = "web/web-finder/res/js/virtual_svg-icons-register.publish"
+	wxFinderHomeScript  = "web/web-finder/res/js/FinderHome.publish"
+)
+
+func wxFinderPage(host, path string) bool {
+	return sdk.OnSite(host, "channels.weixin.qq.com") &&
+		(strings.Contains(path, "/web/pages/feed") || strings.Contains(path, "/web/pages/home"))
+}
+
+// 注入后的内容与原站 ETag 不对应，也不能在下一次打开频道时复用。
+func wxFinderNoStore(resp *http.Response) {
+	resp.Header.Set("Cache-Control", "no-store")
+	resp.Header.Del("ETag")
+	resp.Header.Del("Last-Modified")
+}
 
 const wxGalleryReport = `
   if (this.isImage && this.objectDesc.media && this.objectDesc.media.length && !__keepdlReportedGalleries.has(this)) {
@@ -81,6 +99,32 @@ function __keepdlReportGalleryView(player) {
     });
   } catch (_) {}
 }
+`
+
+// 微信已运行时，播放可能复用旧代理上的连接。视频播放器开始播放时直接回报当前 feed。
+const wxVideoViewReport = `
+let __keepdlLastPlayedVideo;
+async function __keepdlReportVideoPlay(player) {
+  let id;
+  try {
+    const feed = player.feed;
+    if (!player.active || document.hidden || !feed?.id || feed.isImage || feed.id === __keepdlLastPlayedVideo) return;
+    id = feed.id;
+    const body = JSON.stringify(feed);
+    __keepdlLastPlayedVideo = id;
+    const response = await fetch("/keep-downloader/wechat?type=1&viewed=1", { method: "POST", body });
+    if (response.ok) return;
+  } catch (_) {}
+  if (__keepdlLastPlayedVideo === id) __keepdlLastPlayedVideo = undefined;
+}
+`
+
+const wxVideoPlayerSetupHook = `${1}
+  const __keepdlVideoEmit = ${3};
+  ${3} = function(event, ...args) {
+    if (event === "playing") __keepdlReportVideoPlay(${2});
+    return __keepdlVideoEmit.call(this, event, ...args);
+  };
 `
 
 // jsBridgeHook 是 type=2 (评论 API 拦截) 的新注入策略, 取代原先的 qqCommentRegex.
@@ -301,6 +345,13 @@ func (p *WxVideoPlugin) Matches(host, path string) bool {
 }
 
 func (p *WxVideoPlugin) OnRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+	path := r.URL.Path
+	if wxFinderPage(r.Host, path) || sdk.OnSite(r.Host, "res.wx.qq.com") &&
+		(strings.Contains(path, wxFinderEntryScript) || strings.Contains(path, wxFinderHomeScript)) {
+		r.Header.Set("Cache-Control", "no-cache")
+		r.Header.Del("If-None-Match")
+		r.Header.Del("If-Modified-Since")
+	}
 	if sdk.OnSite(r.Host, "qq.com") && strings.Contains(r.URL.Path, "/keep-downloader/wechat") {
 		switch r.URL.Query().Get("type") {
 		case "1":
@@ -356,24 +407,16 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 
 		// 播放到的视频记为看过。
 		videoUrl := resp.Request.URL.String()
-		safeGo(func() {
-			p.videoMu.Lock()
-			defer p.videoMu.Unlock()
-			if mark := wxVideoPlaybackMark(videoUrl); mark != "" {
-				p.bridge.MarkMedia(mark)
-			}
-			p.bridge.MarkPlayed(videoUrl)
-		})
+		safeGo(func() { p.markVideoPlayed(videoUrl) })
 
 		return resp
 	}
 
-	if strings.HasSuffix(host, "channels.weixin.qq.com") &&
-		(strings.Contains(Path, "/web/pages/feed") || strings.Contains(Path, "/web/pages/home")) {
+	if wxFinderPage(host, Path) {
 		return p.replaceWxJsContent(resp, ".js\"", ".js?v="+p.v()+"\"")
 	}
 
-	if strings.HasSuffix(host, "res.wx.qq.com") {
+	if sdk.OnSite(host, "res.wx.qq.com") {
 		respTemp := resp
 		is := false
 		if strings.HasSuffix(respTemp.Request.URL.RequestURI(), ".js?v="+p.v()) {
@@ -381,7 +424,7 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 			is = true
 		}
 
-		if strings.Contains(Path, "web/web-finder/res/js/virtual_svg-icons-register.publish") {
+		if strings.Contains(Path, wxFinderEntryScript) {
 			body, err := io.ReadAll(respTemp.Body)
 			if err != nil {
 				return respTemp
@@ -434,10 +477,11 @@ func (p *WxVideoPlugin) OnResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *
 			respTemp.Body = io.NopCloser(bytes.NewBuffer(newBodyBytes))
 			respTemp.ContentLength = int64(len(newBodyBytes))
 			respTemp.Header.Set("Content-Length", fmt.Sprintf("%d", len(newBodyBytes)))
+			wxFinderNoStore(respTemp)
 			return respTemp
 		}
-		if strings.Contains(Path, "web/web-finder/res/js/FinderHome.publish") {
-			return p.injectGalleryView(respTemp)
+		if strings.Contains(Path, wxFinderHomeScript) {
+			return p.injectFinderHomeView(respTemp)
 		}
 		if is {
 			return respTemp
@@ -458,6 +502,15 @@ func wxVideoPlaybackMark(rawURL string) string {
 		return "wx-video-played:key:" + sdk.Md5(key)
 	}
 	return "wx-video-played:url:" + sdk.Md5(rawURL)
+}
+
+func (p *WxVideoPlugin) markVideoPlayed(rawURL string) {
+	p.videoMu.Lock()
+	defer p.videoMu.Unlock()
+	if mark := wxVideoPlaybackMark(rawURL); mark != "" {
+		p.bridge.MarkMedia(mark)
+	}
+	p.bridge.MarkPlayed(rawURL)
 }
 
 func (p *WxVideoPlugin) handleWechatRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -647,7 +700,7 @@ func formatPtrInt(p *int) string {
 	return strconv.Itoa(*p)
 }
 
-func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
+func (p *WxVideoPlugin) handleMedia(body []byte, viewed bool) {
 	var result map[string]interface{}
 	if err := json.Unmarshal(body, &result); err != nil {
 		return
@@ -671,7 +724,7 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 	}
 	// FeedMediaType.image 在 objectDesc 上为 2。单个媒体项的 mediaType 使用另一套枚举。
 	if jFloat(inner, "mediaType") == 2 {
-		p.captureGallery(result, inner, mediaArr, galleryViewed)
+		p.captureGallery(result, inner, mediaArr, viewed)
 		return
 	}
 
@@ -711,7 +764,7 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 	}
 
 	urlSign := sdk.Md5(rawUrl)
-	if p.bridge.MediaIsMarked(urlSign) {
+	if !viewed && p.bridge.MediaIsMarked(urlSign) {
 		return
 	}
 
@@ -754,6 +807,13 @@ func (p *WxVideoPlugin) handleMedia(body []byte, galleryViewed bool) {
 
 	if urlToken, ok := firstMedia["urlToken"].(string); ok {
 		res.Url += urlToken
+	}
+	// 页面确认播放时，即使这条视频此前作为预载项报出，也要补上播放标记。
+	if viewed {
+		p.markVideoPlayed(res.Url)
+		if p.bridge.MediaIsMarked(urlSign) {
+			return
+		}
 	}
 
 	switch size := firstMedia["fileSize"].(type) {
@@ -1147,16 +1207,24 @@ func wxGalleryImageURL(raw string) string {
 	return u.String()
 }
 
-func (p *WxVideoPlugin) injectGalleryView(resp *http.Response) *http.Response {
+func (p *WxVideoPlugin) injectFinderHomeView(resp *http.Response) *http.Response {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return resp
 	}
+	originalLength := len(body)
 	if bytes.Contains(body, []byte(`__name:"ImagePlayer"`)) && wxGalleryPlayerImages.Match(body) {
 		modified := wxGalleryPlayerImages.ReplaceAll(body, []byte(`(__keepdlReportGalleryView(${1}), ${0})`))
 		body = append([]byte(wxGalleryViewReport), modified...)
+	}
+	if wxVideoPlayerSetup.Match(body) {
+		modified := wxVideoPlayerSetup.ReplaceAll(body, []byte(wxVideoPlayerSetupHook))
+		body = append([]byte(wxVideoViewReport), modified...)
+	}
+	if len(body) != originalLength {
 		resp.ContentLength = int64(len(body))
 		resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		wxFinderNoStore(resp)
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp
@@ -1173,6 +1241,9 @@ func (p *WxVideoPlugin) replaceWxJsContent(resp *http.Response, old, new string)
 	resp.Body = io.NopCloser(bytes.NewBuffer(newBodyBytes))
 	resp.ContentLength = int64(len(newBodyBytes))
 	resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(newBodyBytes)))
+	if newBodyString != bodyString {
+		wxFinderNoStore(resp)
+	}
 	return resp
 }
 

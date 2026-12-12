@@ -1,8 +1,10 @@
 package adapters
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +148,86 @@ func TestWxVideoPlaybackBeforeMetadata(t *testing.T) {
 			{"mediaType":4,"url":"https://finder.video.qq.com/251/20302/stodownload?encfilekey=`+tc.key+`&token=metadata"}]}}`), false)
 		if event, media := nextSent(t, sent); event != "Report" || media.Played != tc.played {
 			t.Errorf("key %s: event = %q, played = %v, want Report and %v", tc.key, event, media.Played, tc.played)
+		}
+	}
+}
+
+func TestWxVideoPlayerMarksPreviouslyListedVideo(t *testing.T) {
+	b, sent := recordingBridge()
+	played := make(chan string, 1)
+	b.MarkPlayed = func(url string) { played <- url }
+	p := &WxVideoPlugin{bridge: b}
+	const mediaURL = "https://finder.video.qq.com/251/20302/stodownload?encfilekey=FIRST"
+	const body = `{"id":"1","objectDesc":{"mediaType":4,"media":[{"mediaType":4,"url":"` + mediaURL + `"}]}}`
+
+	p.handleMedia([]byte(body), false)
+	if event, media := nextSent(t, sent); event != "Report" || media.Played {
+		t.Fatalf("preloaded entry: event = %q, played = %v", event, media.Played)
+	}
+	req := httptest.NewRequest(http.MethodPost, "https://channels.weixin.qq.com/keep-downloader/wechat?type=1&viewed=1", strings.NewReader(body))
+	if _, resp := p.OnRequest(req, nil); resp == nil {
+		t.Fatal("player callback was not accepted")
+	}
+	select {
+	case got := <-played:
+		if got != mediaURL {
+			t.Fatalf("played URL = %q, want %q", got, mediaURL)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("player callback did not mark the listed video as played")
+	}
+}
+
+func TestWxFinderHomeViewHooks(t *testing.T) {
+	const script = `const video={__name:"VideoPlayer",props:{feed:{},active:{type:Boolean}},emits:["play","playing"],setup(props,{emit:dispatch}){return dispatch;}};
+const gallery={__name:"ImagePlayer",setup(g){return g.feed.feedImages;}};`
+	p := &WxVideoPlugin{}
+	resp := p.injectFinderHomeView(&http.Response{
+		Body: io.NopCloser(strings.NewReader(script)),
+		Header: http.Header{
+			"Etag":          {`"old-player"`},
+			"Last-Modified": {"Mon, 02 Jan 2006 15:04:05 GMT"},
+		},
+	})
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("ETag") != "" || resp.Header.Get("Last-Modified") != "" {
+		t.Errorf("modified player retained cache validators: %v", resp.Header)
+	}
+	for _, hook := range []string{
+		`const __keepdlVideoEmit = dispatch;`,
+		`if (event === "playing") __keepdlReportVideoPlay(props);`,
+		`(__keepdlReportGalleryView(g), g.feed.feedImages)`,
+	} {
+		if !strings.Contains(string(body), hook) {
+			t.Errorf("missing player hook %q", hook)
+		}
+	}
+}
+
+func TestWxFinderInjectionRequestsRefreshCachedScripts(t *testing.T) {
+	p := &WxVideoPlugin{}
+	for _, tc := range []struct {
+		url     string
+		refresh bool
+	}{
+		{"https://channels.weixin.qq.com/web/pages/feed", true},
+		{"https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/FinderHome.publishExample.js", true},
+		{"https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/virtual_svg-icons-register.publishExample.js", true},
+		{"https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/Other.publishExample.js", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		req.Header.Set("If-None-Match", `"old"`)
+		req.Header.Set("If-Modified-Since", "Mon, 02 Jan 2006 15:04:05 GMT")
+		p.OnRequest(req, nil)
+		if tc.refresh {
+			if req.Header.Get("Cache-Control") != "no-cache" || req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+				t.Errorf("%s can still receive an unchanged cached response: %v", tc.url, req.Header)
+			}
+		} else if req.Header.Get("Cache-Control") != "" || req.Header.Get("If-None-Match") != `"old"` {
+			t.Errorf("%s should keep its original cache headers: %v", tc.url, req.Header)
 		}
 	}
 }
